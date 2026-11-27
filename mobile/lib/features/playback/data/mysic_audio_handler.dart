@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:audio_service/audio_service.dart';
+import 'package:video_player/video_player.dart';
+import '../../asmr/data/asmr_client.dart';
+import '../../asmr/data/asmr_playback.dart';
 import '../application/track_playback_controller.dart';
 import '../domain/track_audio_engine.dart';
 import '../../search/domain/catalog_track.dart';
@@ -81,6 +84,146 @@ class MysicAudioHandler extends BaseAudioHandler {
     if (state == _publishedWidget) return;
     _publishedWidget = state;
     unawaited(_widget.update(state));
+  }
+
+  // ---- Vídeo de ASMR en los controles del sistema ----
+  //
+  // El vídeo suena por `video_player`, que no crea sesión de medios: sin esto no
+  // había notificación ni controles en la pantalla de bloqueo. Mientras hay un
+  // vídeo (y la música no está sonando) la sesión es la del vídeo: título,
+  // miniatura, pausa, anterior, siguiente y barra de avance; los botones del
+  // sistema van al vídeo. Al ponerse música o cerrarse el vídeo, vuelve la de
+  // la música.
+
+  AsmrPlayback? _video;
+  VideoPlayerController? _watchedVideo;
+  bool _videoMode = false;
+  bool _vPlaying = false;
+  Duration _vPosition = Duration.zero;
+  DateTime _vAt = DateTime.now();
+  String? _vItemKey;
+
+  bool get _musicBusy =>
+      _controller?.phase == TrackAudioPhase.playing ||
+      _controller?.phase == TrackAudioPhase.loading;
+
+  void bindVideo(AsmrPlayback video) {
+    _video?.removeListener(_videoChanged);
+    _video = video..addListener(_videoChanged);
+    _videoChanged();
+  }
+
+  /// Cambió el vídeo (otro, cargando, listo, cerrado): se sigue su reproductor
+  /// y se decide quién manda en los controles del sistema.
+  void _videoChanged() {
+    final video = _video;
+    if (video == null) return;
+    if (!identical(video.video, _watchedVideo)) {
+      _watchedVideo?.removeListener(_videoTick);
+      _watchedVideo = video.video?..addListener(_videoTick);
+    }
+    _syncMode(forcePublish: true);
+  }
+
+  /// El reproductor de vídeo avanza o cambia de estado: solo se republica si se
+  /// pausó/reanudó o si se saltó de sitio (Android extrapola el avance).
+  void _videoTick() {
+    final value = _watchedVideo?.value;
+    if (value == null || !_videoMode) return;
+    final expected = _vPlaying
+        ? _vPosition + DateTime.now().difference(_vAt)
+        : _vPosition;
+    final drift = (value.position - expected).abs();
+    if (value.isPlaying != _vPlaying || drift > const Duration(seconds: 2)) {
+      _publishVideo();
+    }
+  }
+
+  void _syncMode({bool forcePublish = false}) {
+    final video = _video;
+    final want = video != null && video.active && !_musicBusy;
+    if (want == _videoMode) {
+      if (want && forcePublish) _publishVideo();
+      return;
+    }
+    _videoMode = want;
+    if (want) {
+      _vItemKey = null;
+      _publishVideo();
+      return;
+    }
+    // Se va el vídeo: se limpia su sesión y se devuelve la de la música.
+    _vItemKey = null;
+    _clearMediaItem();
+    playbackState.add(
+      PlaybackState(processingState: AudioProcessingState.idle, playing: false),
+    );
+    _publishedPhase = null;
+    _publishedCurrent = null;
+    _publishedIndex = null;
+    _publishedOptions = null;
+    _publishedQueue = const [];
+    _publish();
+  }
+
+  void _publishVideo() {
+    final video = _video;
+    final current = video?.current;
+    if (video == null || current == null) return;
+    final controller = video.video;
+    final value = controller?.value;
+    final playing = value?.isPlaying ?? false;
+    final position = value?.position ?? Duration.zero;
+    final duration = value != null && value.duration > Duration.zero
+        ? value.duration
+        : (current.durationSeconds == null
+              ? null
+              : Duration(seconds: current.durationSeconds!));
+    _vPlaying = playing;
+    _vPosition = position;
+    _vAt = DateTime.now();
+    final key = '${current.id}|${duration?.inSeconds}';
+    if (key != _vItemKey) {
+      _vItemKey = key;
+      mediaItem.add(
+        MediaItem(
+          id: 'asmr:${current.id}',
+          title: current.title,
+          artist: AsmrClient.instance.state.value?.name ?? 'Kaori Ino',
+          album: 'ASMR',
+          duration: duration,
+          artUri: NotificationArt.immediate(current.thumbnail),
+        ),
+      );
+    }
+    final controls = <MediaControl>[
+      if (video.hasPrevious) MediaControl.skipToPrevious,
+      playing || video.loading ? MediaControl.pause : MediaControl.play,
+      if (video.hasNext) MediaControl.skipToNext,
+    ];
+    playbackState.add(
+      PlaybackState(
+        controls: controls,
+        androidCompactActionIndices: [
+          for (var i = 0; i < controls.length; i++) i,
+        ],
+        systemActions: const {MediaAction.seek},
+        processingState: video.error != null
+            ? AudioProcessingState.error
+            : video.loading || controller == null
+            ? AudioProcessingState.loading
+            : AudioProcessingState.ready,
+        playing: playing || video.loading,
+        updatePosition: position,
+        bufferedPosition: value == null || value.buffered.isEmpty
+            ? position
+            : value.buffered.last.end,
+        errorCode: video.error != null ? 1 : null,
+        errorMessage: video.error != null
+            ? 'No se pudo reproducir este vídeo.'
+            : null,
+      ),
+    );
   }
 
   void bind(TrackPlaybackController controller) {
@@ -176,6 +319,10 @@ class MysicAudioHandler extends BaseAudioHandler {
     final controller = _controller;
     if (controller == null) return;
     _pushWidget();
+    // Si la música empieza a sonar, deja de mandar el vídeo; mientras manda el
+    // vídeo, la sesión no se toca.
+    if (_videoMode) _syncMode();
+    if (_videoMode) return;
     final current = controller.current;
     final phase = controller.phase;
     final nextQueue = controller.queue;
@@ -299,20 +446,67 @@ class MysicAudioHandler extends BaseAudioHandler {
     );
   }
 
+  // Con el vídeo al mando, los botones del sistema van al vídeo.
   @override
-  Future<void> play() async => _controller?.resume();
+  Future<void> play() async {
+    if (_videoMode) {
+      if (!(_video?.playing ?? false)) _video?.togglePlay();
+      return;
+    }
+    await _controller?.resume();
+  }
+
   @override
-  Future<void> pause() async => _controller?.pause();
+  Future<void> pause() async {
+    if (_videoMode) {
+      if (_video?.playing ?? false) _video?.togglePlay();
+      return;
+    }
+    await _controller?.pause();
+  }
+
   @override
-  Future<void> stop() async => _controller?.stop();
+  Future<void> stop() async {
+    if (_videoMode) {
+      await _video?.close();
+      return;
+    }
+    await _controller?.stop();
+  }
+
   @override
-  Future<void> skipToNext() async => _controller?.next();
+  Future<void> skipToNext() async {
+    if (_videoMode) {
+      await _video?.next();
+      return;
+    }
+    await _controller?.next();
+  }
+
   @override
-  Future<void> skipToPrevious() async => _controller?.previous();
+  Future<void> skipToPrevious() async {
+    if (_videoMode) {
+      await _video?.previous();
+      return;
+    }
+    await _controller?.previous();
+  }
+
   @override
-  Future<void> skipToQueueItem(int index) async => _controller?.jump(index);
+  Future<void> skipToQueueItem(int index) async {
+    if (_videoMode) return;
+    await _controller?.jump(index);
+  }
+
   @override
-  Future<void> seek(Duration position) async => _controller?.seek(position);
+  Future<void> seek(Duration position) async {
+    if (_videoMode) {
+      await _watchedVideo?.seekTo(position);
+      _publishVideo();
+      return;
+    }
+    await _controller?.seek(position);
+  }
 
   @override
   Future<dynamic> customAction(
@@ -333,6 +527,7 @@ class MysicAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> onTaskRemoved() async {
+    await _video?.close();
     await _controller?.clear();
   }
 }

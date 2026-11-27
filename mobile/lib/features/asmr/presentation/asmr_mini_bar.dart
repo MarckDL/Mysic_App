@@ -13,8 +13,8 @@ import 'asmr_thumbnail.dart';
 /// La barra rectangular de abajo con el vídeo de ASMR minimizado. Se ve como el
 /// mini reproductor de música (tarjeta con el corazón, el botón de pausa
 /// redondo y «siguiente»), con la imagen del vídeo en marcha a la izquierda.
-/// Tocarla (o deslizarla hacia arriba) abre la pantalla grande; deslizarla
-/// hacia abajo cierra el vídeo. Va sobre el mini reproductor, en las pestañas
+/// Tocarla (o deslizarla hacia arriba) abre la pantalla grande; deslizarla a
+/// los lados cambia de vídeo, como en la de música. Va sobre el mini reproductor, en las pestañas
 /// y en las páginas, para navegar entre apartados con el vídeo sonando.
 class AsmrMiniBar extends ConsumerWidget {
   const AsmrMiniBar({super.key});
@@ -47,10 +47,19 @@ class AsmrMiniBar extends ConsumerWidget {
         return Padding(
           padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
           child: GestureDetector(
+            // Como el mini reproductor de música: hacia arriba abre la pantalla
+            // grande; a los lados cambia de vídeo. Hacia abajo no hace nada (antes
+            // cerraba el vídeo sin querer): se cierra con la X de la pantalla grande.
             onVerticalDragEnd: (details) {
-              final v = details.primaryVelocity ?? 0;
-              if (v < -250) open();
-              if (v > 250) unawaited(playback.close());
+              if ((details.primaryVelocity ?? 0) < -250) open();
+            },
+            onHorizontalDragEnd: (details) {
+              final speed = details.primaryVelocity ?? 0;
+              if (speed < -350 && playback.hasNext) {
+                unawaited(playback.next());
+              } else if (speed > 350 && playback.hasPrevious) {
+                unawaited(playback.previous());
+              }
             },
             child: Material(
               borderRadius: BorderRadius.circular(10),

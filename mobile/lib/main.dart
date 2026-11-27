@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app/mysic_app.dart';
 import 'core/network/offline_mode.dart';
+import 'features/asmr/data/asmr_playback.dart';
 import 'features/downloads/data/download_store.dart';
 
 Future<void> main() async {
@@ -50,6 +51,8 @@ Future<void> main() async {
     }
   }
   await restored;
+  // El vídeo de ASMR también sale en la notificación y en la pantalla de bloqueo.
+  handler.bindVideo(AsmrPlayback.instance);
   runApp(
     ProviderScope(
       overrides: [mediaHandlerProvider.overrideWithValue(handler)],
