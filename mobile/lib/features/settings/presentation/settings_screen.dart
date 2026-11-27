@@ -112,8 +112,8 @@ class SettingsScreen extends ConsumerWidget {
                   '«Solo canciones descargadas» no usa internet ni datos: '
                   'la app no abre ninguna conexión y reproduce únicamente '
                   'lo descargado. Si arrancas sin internet, se activa sola '
-                  'esa sesión. Los vídeos de más de 20 minutos no se '
-                  'descargan.',
+                  'esa sesión. Se pueden descargar canciones de cualquier '
+                  'duración.',
               children: [
                 SwitchListTile(
                   secondary: const Icon(Icons.wifi_off),

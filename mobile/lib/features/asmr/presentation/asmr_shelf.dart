@@ -3,8 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../../core/network/offline_mode.dart';
+import '../../playback/application/playback_providers.dart';
+import '../../playback/application/track_playback_controller.dart';
 import '../data/asmr_client.dart';
+import '../data/asmr_playback.dart';
 import 'asmr_sheet.dart';
 import 'asmr_thumbnail.dart';
 
@@ -119,15 +124,18 @@ void openAsmrVideo(BuildContext context, List<AsmrVideo> videos, int index) {
     );
     return;
   }
-  context.push('/asmr/watch', extra: AsmrWatch(videos, index));
-}
-
-/// Lo que recibe el reproductor: la lista y por cuál empieza.
-class AsmrWatch {
-  const AsmrWatch(this.videos, this.index);
-
-  final List<AsmrVideo> videos;
-  final int index;
+  // El vídeo vive en AsmrPlayback (sobrevive a la pantalla, que puede
+  // minimizarse); la música, si sonaba, se pausa.
+  TrackPlaybackController? music;
+  try {
+    music = ProviderScope.containerOf(
+      context,
+    ).read(trackPlaybackControllerProvider);
+  } on Object {
+    music = null;
+  }
+  unawaited(AsmrPlayback.instance.open(videos, index, music: music));
+  unawaited(context.push('/asmr/watch'));
 }
 
 class AsmrVideoCard extends StatelessWidget {

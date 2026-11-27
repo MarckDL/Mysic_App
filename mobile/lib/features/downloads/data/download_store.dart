@@ -119,13 +119,10 @@ class DownloadStore extends ChangeNotifier {
 
   static final idPattern = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
-  /// Los vídeos más largos no se guardan: un mix de varias horas ocupa
-  /// cientos de MB y no es una canción.
-  static const maxTrackSeconds = AudioDiskCache.maxTrackSeconds;
-
-  /// Tope de bytes de una canción (20 min de audio AAC son ~20 MB): protege
-  /// cuando la duración no se conoce.
-  static const maxTrackBytes = 48 * 1024 * 1024;
+  // Sin límite de duración ni de tamaño: se descarga lo que el usuario pide
+  // (un mix de horas ocupa cientos de MB, pero el audio va directo al disco,
+  // sin pasar por la memoria). Lo guardado aparte, el «audio guardado» de lo
+  // escuchado, sí tiene tope: ver `AudioDiskCache`.
 
   final DownloadFetcher _fetcher;
   Future<Directory?>? _dir;
@@ -498,11 +495,6 @@ class DownloadStore extends ChangeNotifier {
         track.readAudio != null) {
       return 'Esta canción no se puede descargar.';
     }
-    final seconds = track.durationSeconds;
-    if (seconds != null && seconds > maxTrackSeconds) {
-      return 'Los vídeos de más de ${maxTrackSeconds ~/ 60} minutos no se '
-          'descargan.';
-    }
     return null;
   }
 
@@ -709,10 +701,6 @@ Future<void> _httpFetch(
         throw HttpException('HTTP ${response.statusCode}', uri: source.uri);
       }
       final total = response.contentLength;
-      if (total > DownloadStore.maxTrackBytes) {
-        await response.drain<void>().catchError((Object _) {});
-        throw const FileSystemException('Archivo demasiado grande');
-      }
       final sink = target.openWrite();
       var received = 0;
       try {
@@ -720,9 +708,6 @@ Future<void> _httpFetch(
           const Duration(seconds: 25),
         )) {
           received += chunk.length;
-          if (received > DownloadStore.maxTrackBytes) {
-            throw const FileSystemException('Archivo demasiado grande');
-          }
           sink.add(chunk);
           onProgress(total > 0 ? received / total : -1);
         }

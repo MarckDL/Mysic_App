@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -39,11 +41,37 @@ class AsmrVideo {
 /// El canal con sus vídeos, del más nuevo al más antiguo.
 @immutable
 class AsmrChannel {
-  const AsmrChannel({required this.name, this.avatar, required this.videos});
+  const AsmrChannel({
+    required this.name,
+    this.avatar,
+    required this.videos,
+    this.next,
+  });
 
   final String name;
   final String? avatar;
   final List<AsmrVideo> videos;
+
+  /// Lo que hay que pedir para la página siguiente; null si ya están todos.
+  final String? next;
+
+  bool get hasMore => next != null;
+
+  /// El mismo canal con [more] añadido al final (sin repetir vídeos) y la
+  /// página que sigue.
+  AsmrChannel append(List<AsmrVideo> more, String? next) {
+    final known = {for (final video in videos) video.id};
+    return AsmrChannel(
+      name: name,
+      avatar: avatar,
+      videos: [
+        ...videos,
+        for (final video in more)
+          if (known.add(video.id)) video,
+      ],
+      next: next,
+    );
+  }
 }
 
 /// El mp4 de un vídeo, listo para `video_player`.
@@ -76,42 +104,105 @@ class AsmrClient {
   /// El canal de la sección. Sus vídeos son mp4 de YouTube.
   static const channelUrl = 'https://www.youtube.com/@KaoriIno';
 
-  /// La sección completa (Inicio y «Ver todo»): se pide una vez.
-  static const limit = 60;
+  /// Lo cargado hasta ahora (la primera página y las que se fueron pidiendo).
+  /// Las pantallas lo escuchan para pintar los vídeos según llegan.
+  final state = ValueNotifier<AsmrChannel?>(null);
 
   Future<AsmrChannel>? _loading;
+  Future<void>? _paging;
 
-  /// El canal, con una sola petición aunque lo pidan el Inicio y la página.
+  /// Una página (~30 vídeos) por petición: la primera llega enseguida y el
+  /// resto se pide al desplazarse o al reproducir todo.
+  static List<AsmrVideo> _videos(Object? items) => [
+    for (final item in (items as List<Object?>? ?? const []))
+      ?AsmrVideo.fromMap(item),
+  ];
+
+  /// El canal (primera página), con una sola petición aunque lo pidan el
+  /// Inicio y la página.
   Future<AsmrChannel> channel() {
     final pending = _loading ??= _load();
     // Si falla se vuelve a intentar la próxima vez, no se guarda el error.
-    pending.catchError((Object _) {
-      if (identical(_loading, pending)) _loading = null;
-      return const AsmrChannel(name: '', videos: []);
-    });
+    unawaited(
+      pending.then<void>(
+        (_) {},
+        onError: (Object _) {
+          if (identical(_loading, pending)) _loading = null;
+        },
+      ),
+    );
     return pending;
   }
 
   /// Vuelve a pedir el canal (tirar para actualizar).
   Future<AsmrChannel> refresh() {
     _loading = null;
+    _paging = null;
+    pageFailed.value = false;
     return channel();
   }
 
   Future<AsmrChannel> _load() async {
     final raw = await _channel.invokeMapMethod<String, Object?>('channel', {
       'url': channelUrl,
-      'limit': limit,
     });
-    final videos = [
-      for (final item in (raw?['items'] as List<Object?>? ?? const []))
-        ?AsmrVideo.fromMap(item),
-    ];
-    return AsmrChannel(
+    final loaded = AsmrChannel(
       name: cleanName(raw?['name'] as String?),
       avatar: raw?['avatar'] as String?,
-      videos: videos,
+      videos: _videos(raw?['items']),
+      next: raw?['next'] as String?,
     );
+    state.value = loaded;
+    return loaded;
+  }
+
+  /// Pide la página siguiente y la añade a [state]. No hace nada si ya están
+  /// todos o si ya hay una petición en curso.
+  Future<void> loadMore() {
+    final current = state.value;
+    if (current == null || !current.hasMore) return Future.value();
+    return _paging ??= _page(current.next!).whenComplete(() => _paging = null);
+  }
+
+  /// La última página pedida falló: la lista enseña «Reintentar» en vez del
+  /// indicador de carga (y no se vuelve a pedir sola en bucle).
+  final pageFailed = ValueNotifier<bool>(false);
+
+  Future<void> _page(String token) async {
+    pageFailed.value = false;
+    try {
+      final raw = await _channel.invokeMapMethod<String, Object?>('more', {
+        'token': token,
+      });
+      final current = state.value;
+      // El canal pudo recargarse mientras tanto: esa página ya no vale.
+      if (current == null || current.next != token) {
+        debugPrint('asmr_page dropped (token distinto o canal recargado)');
+        return;
+      }
+      final fresh = _videos(raw?['items']);
+      state.value = current.append(fresh, raw?['next'] as String?);
+      debugPrint(
+        'asmr_page applied got=${fresh.length} total=${state.value?.videos.length} '
+        'hasMore=${state.value?.hasMore}',
+      );
+    } on PlatformException catch (error) {
+      // La lista se queda como estaba y avisa con «Reintentar».
+      debugPrint('asmr_page failed ${error.code}');
+      pageFailed.value = true;
+    }
+  }
+
+  /// Carga todas las páginas que falten (para «Reproducir» y «Aleatorio»).
+  Future<AsmrChannel?> loadAll() async {
+    // Una página que falla no debe dejar el bucle girando.
+    var failures = 0;
+    while (state.value?.hasMore ?? false) {
+      final before = state.value?.next;
+      await loadMore();
+      if (state.value?.next == before && ++failures >= 2) break;
+    }
+    return state.value;
   }
 
   Future<AsmrStream> stream(String id) async {

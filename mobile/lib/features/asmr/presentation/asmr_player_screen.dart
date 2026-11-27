@@ -2,130 +2,71 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
-import '../../playback/application/playback_providers.dart';
-import '../data/asmr_client.dart';
-import 'asmr_shelf.dart' show AsmrWatch;
+import '../data/asmr_playback.dart';
 import 'asmr_thumbnail.dart';
 
-/// Reproduce un vídeo (mp4) del canal de ASMR dentro de la app. Al terminar
-/// pasa al siguiente de la lista. Pausa la música mientras suena y mantiene la
-/// pantalla encendida.
-class AsmrPlayerScreen extends ConsumerStatefulWidget {
-  const AsmrPlayerScreen({super.key, required this.watch});
-
-  final AsmrWatch watch;
+/// La pantalla grande del vídeo de ASMR. El vídeo en sí vive en
+/// [AsmrPlayback]: esta pantalla solo lo muestra. Arrastrar hacia abajo (o la
+/// flecha de arriba, o «atrás») la minimiza a la barra de abajo y el vídeo
+/// sigue sonando mientras se navega por el resto de la app.
+class AsmrPlayerScreen extends StatefulWidget {
+  const AsmrPlayerScreen({super.key});
 
   @override
-  ConsumerState<AsmrPlayerScreen> createState() => _AsmrPlayerScreenState();
+  State<AsmrPlayerScreen> createState() => _AsmrPlayerScreenState();
 }
 
-class _AsmrPlayerScreenState extends ConsumerState<AsmrPlayerScreen> {
-  static const _screen = MethodChannel('com.mysic/screen');
-
-  VideoPlayerController? _video;
-  late int _index = widget.watch.index;
-  Object? _error;
-  bool _loading = true;
+class _AsmrPlayerScreenState extends State<AsmrPlayerScreen>
+    with SingleTickerProviderStateMixin {
+  final _playback = AsmrPlayback.instance;
   bool _controls = true;
-  bool _ended = false;
   Timer? _hide;
+  VideoPlayerController? _seen;
 
-  // Cada apertura de un vídeo tiene su número: si el usuario cambia de vídeo
-  // mientras uno carga, el que llega tarde se descarta.
-  int _generation = 0;
+  // Arrastre hacia abajo: cuánto se ha bajado la pantalla.
+  double _drag = 0;
+  double _dragFrom = 0;
+  late final AnimationController _snap =
+      AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 200),
+      )..addListener(() {
+        setState(
+          () => _drag = _dragFrom * (1 - Curves.easeOut.transform(_snap.value)),
+        );
+      });
 
-  List<AsmrVideo> get _videos => widget.watch.videos;
-  AsmrVideo get _current => _videos[_index];
+  /// Lo que hay que bajar la pantalla (o la velocidad) para minimizarla.
+  static const _minimizeDistance = 140.0;
+  static const _minimizeVelocity = 800.0;
 
   @override
   void initState() {
     super.initState();
-    unawaited(ref.read(trackPlaybackControllerProvider).pause());
-    unawaited(_keepScreenOn(true));
-    unawaited(_open(_index));
-  }
-
-  Future<void> _keepScreenOn(bool on) async {
-    try {
-      await _screen.invokeMethod<void>('keepOn', on);
-    } on Object {
-      // Sin el canal (pruebas) la pantalla se apaga como siempre.
-    }
-  }
-
-  Future<void> _open(int index) async {
-    final generation = ++_generation;
-    final previous = _video;
-    previous?.removeListener(_tick);
-    setState(() {
-      _index = index;
-      _video = null;
-      _error = null;
-      _loading = true;
-      _ended = false;
+    _playback.addListener(_changed);
+    // Se avisa al acabar el fotograma: avisar en plena construcción de otros
+    // widgets (la barra de abajo) no es válido.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _playback.setExpanded(true);
     });
-    unawaited(previous?.dispose());
-    VideoPlayerController? controller;
-    try {
-      final stream = await AsmrClient.instance.stream(_videos[index].id);
-      if (!mounted || generation != _generation) return;
-      controller = VideoPlayerController.networkUrl(
-        stream.url,
-        formatHint: stream.dash ? VideoFormat.dash : null,
-        httpHeaders: {
-          if (stream.userAgent.isNotEmpty) 'User-Agent': stream.userAgent,
-        },
-        videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true),
-      );
-      await controller.initialize();
-      if (!mounted || generation != _generation) {
-        unawaited(controller.dispose());
-        return;
-      }
-      controller.addListener(_tick);
-      setState(() {
-        _video = controller;
-        _loading = false;
-      });
-      unawaited(controller.play());
-      _scheduleHide();
-    } on Object catch (error) {
-      if (controller != null) unawaited(controller.dispose());
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _error = error;
-        _loading = false;
-      });
-    }
   }
 
-  void _tick() {
-    final value = _video?.value;
-    if (value == null || _ended) return;
-    final done =
-        value.isInitialized &&
-        value.duration > Duration.zero &&
-        value.position >= value.duration - const Duration(milliseconds: 300) &&
-        !value.isPlaying;
-    if (done) {
-      _ended = true;
-      if (_index + 1 < _videos.length) {
-        unawaited(_open(_index + 1));
-      } else if (mounted) {
-        setState(() => _controls = true);
-      }
+  void _changed() {
+    if (!mounted) return;
+    // Un vídeo nuevo listo: los controles se esconden a los 3 s.
+    if (_playback.video != null && !identical(_playback.video, _seen)) {
+      _seen = _playback.video;
+      _controls = true;
+      _scheduleHide();
     }
   }
 
   void _scheduleHide() {
     _hide?.cancel();
     _hide = Timer(const Duration(seconds: 3), () {
-      if (mounted && (_video?.value.isPlaying ?? false)) {
-        setState(() => _controls = false);
-      }
+      if (mounted && _playback.playing) setState(() => _controls = false);
     });
   }
 
@@ -135,17 +76,10 @@ class _AsmrPlayerScreenState extends ConsumerState<AsmrPlayerScreen> {
   }
 
   void _togglePlay() {
-    final video = _video;
-    if (video == null) return;
-    if (video.value.isPlaying) {
-      unawaited(video.pause());
+    _playback.togglePlay();
+    if (_playback.playing) {
       _hide?.cancel();
     } else {
-      if (_ended) {
-        _ended = false;
-        unawaited(video.seekTo(Duration.zero));
-      }
-      unawaited(video.play());
       _scheduleHide();
     }
     setState(() {});
@@ -168,128 +102,191 @@ class _AsmrPlayerScreenState extends ConsumerState<AsmrPlayerScreen> {
     }
   }
 
+  void _minimize() => unawaited(Navigator.of(context).maybePop());
+
+  /// Cierra el vídeo del todo (no queda la barra de abajo).
+  void _close() {
+    unawaited(_playback.close());
+    unawaited(Navigator.of(context).maybePop());
+  }
+
+  void _dragUpdate(DragUpdateDetails details) {
+    if (_snap.isAnimating) _snap.stop();
+    setState(() => _drag = (_drag + details.delta.dy).clamp(0.0, 700.0));
+  }
+
+  void _dragEnd(DragEndDetails details) {
+    if (_drag > _minimizeDistance ||
+        (details.primaryVelocity ?? 0) > _minimizeVelocity) {
+      _minimize();
+      return;
+    }
+    // No llegó: vuelve a su sitio.
+    _dragFrom = _drag;
+    unawaited(_snap.forward(from: 0));
+  }
+
   @override
   void dispose() {
-    _generation++;
+    _playback.removeListener(_changed);
     _hide?.cancel();
-    _video?.removeListener(_tick);
-    unawaited(_video?.dispose());
-    unawaited(_keepScreenOn(false));
+    _snap.dispose();
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _playback.setExpanded(false),
+    );
     unawaited(SystemChrome.setPreferredOrientations(const []));
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    final landscape =
-        MediaQuery.orientationOf(context) == Orientation.landscape;
-    final stage = _Stage(
-      video: _video,
-      loading: _loading,
-      error: _error,
-      controlsVisible: _controls || _video == null,
-      landscape: landscape,
-      title: _current.title,
-      hasPrevious: _index > 0,
-      hasNext: _index + 1 < _videos.length,
-      onTap: _toggleControls,
-      onPlay: _togglePlay,
-      onPrevious: () => unawaited(_open(_index - 1)),
-      onNext: () => unawaited(_open(_index + 1)),
-      onFullscreen: () => unawaited(_toggleFullscreen()),
-      onRetry: () => unawaited(_open(_index)),
-      onSeek: _scheduleHide,
-    );
-    if (landscape) {
-      return Scaffold(backgroundColor: Colors.black, body: stage);
-    }
-    final theme = Theme.of(context);
-    final upcoming = _videos.skip(_index + 1).toList();
-    return Scaffold(
-      backgroundColor: theme.colorScheme.surface,
-      body: Column(
-        children: [
-          ColoredBox(
-            color: Colors.black,
-            child: SafeArea(bottom: false, child: stage),
-          ),
-          Expanded(
-            child: ListView.builder(
-              padding: EdgeInsets.only(
-                bottom: 16 + MediaQuery.paddingOf(context).bottom,
-              ),
-              itemCount: upcoming.length + 1,
-              itemBuilder: (context, row) {
-                if (row == 0) {
-                  return Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _current.title,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        if (_current.date != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              _current.date!,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _playback,
+    builder: (context, _) {
+      final current = _playback.current;
+      // Se cerró desde la barra mientras esta pantalla estaba abierta.
+      if (current == null) return const Scaffold(backgroundColor: Colors.black);
+      final landscape =
+          MediaQuery.orientationOf(context) == Orientation.landscape;
+      Widget stage = _Stage(
+        video: _playback.video,
+        loading: _playback.loading,
+        error: _playback.error,
+        controlsVisible: _controls || _playback.video == null,
+        landscape: landscape,
+        title: current.title,
+        hasPrevious: _playback.hasPrevious,
+        hasNext: _playback.hasNext,
+        onTap: _toggleControls,
+        onPlay: _togglePlay,
+        onPrevious: () => unawaited(_playback.previous()),
+        onNext: () => unawaited(_playback.next()),
+        onFullscreen: () => unawaited(_toggleFullscreen()),
+        onRetry: () => unawaited(_playback.retry()),
+        onSeek: _scheduleHide,
+        onMinimize: _minimize,
+        onClose: _close,
+      );
+      if (landscape) {
+        return Scaffold(backgroundColor: Colors.black, body: stage);
+      }
+      // En vertical, arrastrar el vídeo hacia abajo lo minimiza.
+      stage = GestureDetector(
+        onVerticalDragUpdate: _dragUpdate,
+        onVerticalDragEnd: _dragEnd,
+        onVerticalDragCancel: () {
+          _dragFrom = _drag;
+          unawaited(_snap.forward(from: 0));
+        },
+        child: stage,
+      );
+      final theme = Theme.of(context);
+      final upcoming = _playback.videos.skip(_playback.index + 1).toList();
+      // Mientras se baja, la pantalla se achica un poco y se aclara: se nota
+      // que se va a convertir en la barra.
+      final progress = (_drag / 400).clamp(0.0, 1.0);
+      return ColoredBox(
+        color: Colors.black.withValues(alpha: 1 - progress),
+        child: Transform.translate(
+          offset: Offset(0, _drag),
+          child: Opacity(
+            opacity: 1 - progress * .35,
+            child: Scaffold(
+              backgroundColor: theme.colorScheme.surface,
+              body: Column(
+                children: [
+                  ColoredBox(
+                    color: Colors.black,
+                    child: SafeArea(bottom: false, child: stage),
+                  ),
+                  Expanded(
+                    child: ListView.builder(
+                      padding: EdgeInsets.only(
+                        bottom: 16 + MediaQuery.paddingOf(context).bottom,
+                      ),
+                      itemCount: upcoming.length + 1,
+                      itemBuilder: (context, row) {
+                        if (row == 0) {
+                          return Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  current.title,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                if (current.date != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Text(
+                                      current.date!,
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ),
+                                if (upcoming.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 18),
+                                    child: Text(
+                                      'A continuación',
+                                      style: theme.textTheme.titleSmall
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        }
+                        final video = upcoming[row - 1];
+                        final at = _playback.index + row;
+                        return InkWell(
+                          key: ValueKey('next:${video.id}'),
+                          onTap: () => unawaited(_playback.jump(at)),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                AsmrThumbnail(
+                                  video: video,
+                                  width: 140,
+                                  radius: 10,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    video.title,
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        if (upcoming.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 18),
-                            child: Text(
-                              'A continuación',
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-                }
-                final video = upcoming[row - 1];
-                final at = _index + row;
-                return InkWell(
-                  key: ValueKey('next:${video.id}'),
-                  onTap: () => unawaited(_open(at)),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        AsmrThumbnail(video: video, width: 140, radius: 10),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            video.title,
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
+                        );
+                      },
                     ),
                   ),
-                );
-              },
+                ],
+              ),
             ),
           ),
-        ],
-      ),
-    );
-  }
+        ),
+      );
+    },
+  );
 }
 
 /// La imagen del vídeo con sus controles encima.
@@ -310,6 +307,8 @@ class _Stage extends StatelessWidget {
     required this.onFullscreen,
     required this.onRetry,
     required this.onSeek,
+    required this.onMinimize,
+    required this.onClose,
   });
 
   final VideoPlayerController? video;
@@ -327,6 +326,8 @@ class _Stage extends StatelessWidget {
   final VoidCallback onFullscreen;
   final VoidCallback onRetry;
   final VoidCallback onSeek;
+  final VoidCallback onMinimize;
+  final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
@@ -386,6 +387,8 @@ class _Stage extends StatelessWidget {
                 onNext: onNext,
                 onFullscreen: onFullscreen,
                 onSeek: onSeek,
+                onMinimize: onMinimize,
+                onClose: onClose,
               ),
             ),
           )
@@ -394,10 +397,10 @@ class _Stage extends StatelessWidget {
             top: 4,
             left: 4,
             child: IconButton(
-              tooltip: 'Atrás',
+              tooltip: 'Minimizar',
               color: Colors.white,
-              icon: const Icon(Icons.arrow_back_rounded),
-              onPressed: () => Navigator.of(context).maybePop(),
+              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
+              onPressed: onMinimize,
             ),
           ),
       ],
@@ -418,6 +421,8 @@ class _Controls extends StatelessWidget {
     required this.onNext,
     required this.onFullscreen,
     required this.onSeek,
+    required this.onMinimize,
+    required this.onClose,
   });
 
   final VideoPlayerController video;
@@ -430,6 +435,8 @@ class _Controls extends StatelessWidget {
   final VoidCallback onNext;
   final VoidCallback onFullscreen;
   final VoidCallback onSeek;
+  final VoidCallback onMinimize;
+  final VoidCallback onClose;
 
   static String _clock(Duration d) {
     final h = d.inHours, m = d.inMinutes % 60, s = d.inSeconds % 60;
@@ -460,10 +467,10 @@ class _Controls extends StatelessWidget {
           child: Row(
             children: [
               IconButton(
-                tooltip: 'Atrás',
+                tooltip: 'Minimizar',
                 color: Colors.white,
-                icon: const Icon(Icons.arrow_back_rounded),
-                onPressed: () => Navigator.of(context).maybePop(),
+                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
+                onPressed: onMinimize,
               ),
               if (landscape)
                 Expanded(
@@ -476,7 +483,15 @@ class _Controls extends StatelessWidget {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                ),
+                )
+              else
+                const Spacer(),
+              IconButton(
+                tooltip: 'Cerrar vídeo',
+                color: Colors.white,
+                icon: const Icon(Icons.close_rounded),
+                onPressed: onClose,
+              ),
             ],
           ),
         ),

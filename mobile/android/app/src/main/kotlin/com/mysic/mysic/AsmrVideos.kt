@@ -5,15 +5,10 @@ import android.os.Looper
 import android.util.Log
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.channel.ChannelInfo
-import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
-import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
-import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -28,12 +23,14 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * Sección ASMR: lista los vídeos de un canal de YouTube y resuelve el mp4 de cada uno para
- * `video_player`. Usa el mismo extractor que el audio (NewPipe), sin servidor propio.
+ * Sección ASMR: lista los vídeos de un canal de YouTube y resuelve el vídeo de cada uno para
+ * `video_player`. La lista se pide a la API web de YouTube (en español y por páginas, sin tope);
+ * la reproducción usa el cliente VISIONOS (y NewPipe de respaldo).
  *
  * Canal `com.mysic/asmr`:
- *  - `channel` {url, limit}: {name, avatar, items: [{id, title, thumbnail, duration, views, date}]}
- *  - `stream` {id}: {url, height, userAgent}
+ *  - `channel` {url}: primera página {name, avatar, items: [{id, title, thumbnail, duration, date}], next}
+ *  - `more` {token}: página siguiente {items, next}; `next` es null en la última
+ *  - `stream` {id}: {url, height, userAgent, dash}
  */
 internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHandler, AutoCloseable {
     private val http = OkHttpClient.Builder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build()
@@ -42,20 +39,28 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
     private val main = Handler(Looper.getMainLooper())
     private val lock = Any()
 
-    // El canal cambia poco: se guarda un rato para que volver a la sección sea inmediato.
-    private var cachedChannel: Pair<Long, Map<String, Any?>>? = null
-    private var cachedKey: String? = null
+    // El identificador del canal no cambia: se resuelve una vez por proceso.
+    @Volatile
+    private var channelId: String? = null
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "channel" -> {
                 val url = call.argument<String>("url")
-                val limit = (call.argument<Int>("limit") ?: DEFAULT_LIMIT).coerceIn(1, MAX_LIMIT)
                 if (url == null || !isChannelUrl(url)) {
                     result.error("BAD_URL", "Canal no válido", null)
                     return
                 }
-                run(result, "channel") { channel(url, limit) }
+                run(result, "channel") { channel(url) }
+            }
+            "more" -> {
+                val token = call.argument<String>("token")
+                if (token.isNullOrEmpty() || token.length > MAX_TOKEN) {
+                    Log.w(LOG_TAG, "asmr_more success=false reason=BAD_TOKEN length=${token?.length}")
+                    result.error("BAD_TOKEN", "Página no válida", null)
+                    return
+                }
+                run(result, "more") { more(token) }
             }
             "stream" -> {
                 val id = call.argument<String>("id")
@@ -84,113 +89,142 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
     private fun ensureExtractor() {
         synchronized(lock) {
             if (NewPipe.getDownloader() == null) NewPipe.init(ExtractorDownloader())
-            // Títulos y fechas en español (por defecto salen en inglés). Se fija en cada petición: el
-            // resolvedor de audio llama a `NewPipe.init`, que devuelve el idioma al de fábrica.
             NewPipe.setupLocalization(Localization("es", "ES"), ContentCountry("ES"))
         }
     }
 
-    private fun channel(url: String, limit: Int): Map<String, Any?> {
-        synchronized(lock) {
-            val hit = cachedChannel
-            if (hit != null && cachedKey == "$url|$limit" && System.currentTimeMillis() - hit.first < CHANNEL_TTL_MS) {
-                return hit.second
-            }
-        }
-        ensureExtractor()
-        val started = System.currentTimeMillis()
-        val service = ServiceList.YouTube
-        val info = ChannelInfo.getInfo(service, url)
-        val tab = info.tabs.firstOrNull { it.contentFilters.contains(ChannelTabs.VIDEOS) }
-            ?: error("El canal no tiene pestaña de vídeos")
-        val first = ChannelTabInfo.getInfo(service, tab)
-        val items = ArrayList<Map<String, Any?>>()
-        fun take(source: List<*>) {
-            for (item in source) {
-                if (items.size >= limit) return
-                (item as? StreamInfoItem)?.let(::toMap)?.let(items::add)
-            }
-        }
-        take(first.relatedItems)
-        var page = first.nextPage
-        while (items.size < limit && page != null) {
-            val more = ChannelTabInfo.getMoreItems(service, tab, page)
-            take(more.items)
-            page = more.nextPage
-        }
-        // NewPipe entrega los títulos traducidos al inglés aunque se le pida español: se piden aparte
-        // a YouTube con `hl=es` (título original o su traducción al español) y se sustituyen.
-        val spanish = runCatching { spanishMeta(info.id, items.size) }
-            .onFailure { Log.w(LOG_TAG, "asmr_spanish success=false reason=${it.javaClass.simpleName}") }
-            .getOrDefault(emptyMap())
-        val localized = items.map { item ->
-            val meta = spanish[item["id"]]
-            if (meta == null) item else item + mapOf("title" to meta.first, "date" to (meta.second ?: item["date"]))
-        }
-        val value = mapOf(
-            "name" to info.name,
-            "avatar" to largest(info.avatars),
-            "items" to localized,
-        )
-        Log.i(
-            LOG_TAG,
-            "asmr_channel success=true items=${items.size} lang=${NewPipe.getPreferredLocalization().languageCode} " +
-                "durationMs=${System.currentTimeMillis() - started}",
-        )
-        synchronized(lock) {
-            cachedKey = "$url|$limit"
-            cachedChannel = System.currentTimeMillis() to value
-        }
-        return value
-    }
+    // ---- Lista del canal (API web de YouTube, hl=es) ----
 
-    /** id del vídeo → (título, fecha) en español, de la pestaña Vídeos del canal. */
-    private fun spanishMeta(channelId: String, wanted: Int): Map<String, Pair<String, String?>> {
-        val out = HashMap<String, Pair<String, String?>>()
-        var json = browse(JSONObject().put("browseId", channelId).put("params", VIDEOS_TAB))
-        var rows: JSONArray? = json.optJSONObject("contents")
+    private class Page(val items: List<Map<String, Any?>>, val next: String?)
+
+    private fun channel(url: String): Map<String, Any?> {
+        val started = System.currentTimeMillis()
+        val id = channelId ?: resolveChannel(url).also { channelId = it }
+        val json = browse("browse", JSONObject().put("browseId", id).put("params", VIDEOS_TAB))
+        val rows = json.optJSONObject("contents")
             ?.optJSONObject("twoColumnBrowseResultsRenderer")?.optJSONArray("tabs")
             ?.let { tabs ->
                 (0 until tabs.length()).asSequence()
                     .mapNotNull { tabs.optJSONObject(it)?.optJSONObject("tabRenderer") }
                     .firstOrNull { it.optBoolean("selected") }
                     ?.optJSONObject("content")?.optJSONObject("richGridRenderer")?.optJSONArray("contents")
-            }
-        var pages = 0
-        while (rows != null && pages++ < 6) {
-            var token: String? = null
-            for (i in 0 until rows.length()) {
-                val row = rows.optJSONObject(i) ?: continue
-                row.optJSONObject("continuationItemRenderer")?.let {
-                    token = it.optJSONObject("continuationEndpoint")?.optJSONObject("continuationCommand")?.optString("token")
-                }
-                val content = row.optJSONObject("richItemRenderer")?.optJSONObject("content") ?: continue
-                content.optJSONObject("lockupViewModel")?.let { lockup ->
-                    val id = lockup.optString("contentId")
-                    val meta = lockup.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
-                    val title = meta?.optJSONObject("title")?.optString("content").orEmpty()
-                    val parts = meta?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")
-                        ?.optJSONArray("metadataRows")?.optJSONObject(0)?.optJSONArray("metadataParts")
-                    val date = parts?.optJSONObject(parts.length() - 1)?.optJSONObject("text")?.optString("content")
-                    if (id.isNotEmpty() && title.isNotEmpty()) out[id] = title to date?.takeIf { it.isNotEmpty() }
-                }
-                content.optJSONObject("videoRenderer")?.let { video ->
-                    val id = video.optString("videoId")
-                    val title = video.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text").orEmpty()
-                    val date = video.optJSONObject("publishedTimeText")?.optString("simpleText")
-                    if (id.isNotEmpty() && title.isNotEmpty()) out[id] = title to date?.takeIf { it.isNotEmpty() }
-                }
-            }
-            val next = token
-            if (out.size >= wanted || next.isNullOrEmpty()) break
-            json = browse(JSONObject().put("continuation", next))
-            rows = json.optJSONArray("onResponseReceivedActions")?.optJSONObject(0)
-                ?.optJSONObject("appendContinuationItemsAction")?.optJSONArray("continuationItems")
-        }
-        return out
+            } ?: error("El canal no tiene pestaña de vídeos")
+        val page = parse(rows)
+        val meta = json.optJSONObject("metadata")?.optJSONObject("channelMetadataRenderer")
+        val avatar = meta?.optJSONObject("avatar")?.optJSONArray("thumbnails")?.let(::lastHttps)
+        Log.i(
+            LOG_TAG,
+            "asmr_channel success=true items=${page.items.size} more=${page.next != null} " +
+                "durationMs=${System.currentTimeMillis() - started}",
+        )
+        return mapOf(
+            "name" to meta?.optString("title"),
+            "avatar" to avatar,
+            "items" to page.items,
+            "next" to page.next,
+        )
     }
 
-    private fun browse(body: JSONObject): JSONObject {
+    private fun more(token: String): Map<String, Any?> {
+        val started = System.currentTimeMillis()
+        val json = browse("browse", JSONObject().put("continuation", token))
+        val rows = json.optJSONArray("onResponseReceivedActions")?.optJSONObject(0)
+            ?.optJSONObject("appendContinuationItemsAction")?.optJSONArray("continuationItems")
+        val page = if (rows == null) Page(emptyList(), null) else parse(rows)
+        Log.i(
+            LOG_TAG,
+            "asmr_more success=true items=${page.items.size} more=${page.next != null} " +
+                "durationMs=${System.currentTimeMillis() - started}",
+        )
+        return mapOf("items" to page.items, "next" to page.next)
+    }
+
+    /** `https://www.youtube.com/@usuario` → `UC…`. */
+    private fun resolveChannel(url: String): String {
+        val json = browse("navigation/resolve_url", JSONObject().put("url", url))
+        return json.optJSONObject("endpoint")?.optJSONObject("browseEndpoint")?.optString("browseId")
+            ?.takeIf { it.startsWith("UC") } ?: error("No se encontró el canal")
+    }
+
+    private fun parse(rows: JSONArray): Page {
+        val items = ArrayList<Map<String, Any?>>(rows.length())
+        var token: String? = null
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            row.optJSONObject("continuationItemRenderer")?.let {
+                token = it.optJSONObject("continuationEndpoint")?.optJSONObject("continuationCommand")
+                    ?.optString("token")?.takeIf { value -> value.isNotEmpty() }
+            }
+            val content = row.optJSONObject("richItemRenderer")?.optJSONObject("content") ?: continue
+            (content.optJSONObject("lockupViewModel")?.let(::fromLockup)
+                ?: content.optJSONObject("videoRenderer")?.let(::fromVideoRenderer))
+                ?.let(items::add)
+        }
+        return Page(items, token)
+    }
+
+    // Formato actual de YouTube (`lockupViewModel`).
+    private fun fromLockup(lockup: JSONObject): Map<String, Any?>? {
+        val id = lockup.optString("contentId")
+        val meta = lockup.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+        val title = meta?.optJSONObject("title")?.optString("content").orEmpty()
+        val parts = meta?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")
+            ?.optJSONArray("metadataRows")?.optJSONObject(0)?.optJSONArray("metadataParts")
+        val date = parts?.optJSONObject(parts.length() - 1)?.optJSONObject("text")?.optString("content")
+        val image = lockup.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")
+        val thumbnail = image?.optJSONObject("image")?.optJSONArray("sources")?.let(::lastHttps)
+        var seconds = 0L
+        val overlays = image?.optJSONArray("overlays")
+        if (overlays != null) {
+            for (i in 0 until overlays.length()) {
+                val badges = overlays.optJSONObject(i)?.optJSONObject("thumbnailBottomOverlayViewModel")
+                    ?.optJSONArray("badges") ?: continue
+                for (j in 0 until badges.length()) {
+                    val text = badges.optJSONObject(j)?.optJSONObject("thumbnailBadgeViewModel")?.optString("text")
+                    if (!text.isNullOrEmpty()) seconds = maxOf(seconds, clock(text))
+                }
+            }
+        }
+        return item(id, title, thumbnail, seconds, date)
+    }
+
+    // Formato anterior (`videoRenderer`), por si YouTube lo devuelve.
+    private fun fromVideoRenderer(video: JSONObject): Map<String, Any?>? = item(
+        video.optString("videoId"),
+        video.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text").orEmpty(),
+        video.optJSONObject("thumbnail")?.optJSONArray("thumbnails")?.let(::lastHttps),
+        clock(video.optJSONObject("lengthText")?.optString("simpleText").orEmpty()),
+        video.optJSONObject("publishedTimeText")?.optString("simpleText"),
+    )
+
+    private fun item(id: String, title: String, thumbnail: String?, seconds: Long, date: String?): Map<String, Any?>? {
+        // Sin duración son directos o estrenos: no hay vídeo que reproducir todavía.
+        if (!VIDEO_ID.matches(id) || title.isEmpty() || seconds <= 0) return null
+        return mapOf(
+            "id" to id,
+            "title" to title,
+            "thumbnail" to thumbnail,
+            "duration" to seconds,
+            "date" to date?.takeIf { it.isNotEmpty() },
+        )
+    }
+
+    /** «1:02:03» o «22:18» en segundos; 0 si no es una duración. */
+    private fun clock(text: String): Long {
+        val parts = text.trim().split(':')
+        if (parts.size !in 2..3) return 0
+        return parts.fold(0L) { total, part -> total * 60 + (part.toLongOrNull() ?: return 0) }
+    }
+
+    private fun lastHttps(images: JSONArray): String? {
+        for (i in images.length() - 1 downTo 0) {
+            val url = images.optJSONObject(i)?.optString("url").orEmpty()
+            if (url.startsWith("https://")) return url
+        }
+        return null
+    }
+
+    private fun browse(path: String, body: JSONObject): JSONObject {
         body.put(
             "context",
             JSONObject().put(
@@ -200,7 +234,7 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
             ),
         )
         val request = okhttp3.Request.Builder()
-            .url("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")
+            .url("https://www.youtube.com/youtubei/v1/$path?prettyPrint=false")
             .header("User-Agent", USER_AGENT)
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
@@ -209,23 +243,6 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
             JSONObject(response.body?.string().orEmpty())
         }
     }
-
-    private fun toMap(item: StreamInfoItem): Map<String, Any?>? {
-        val id = VIDEO_ID_IN_URL.find(item.url)?.groupValues?.get(1) ?: return null
-        // Directos y estrenos: no hay mp4 que reproducir.
-        if (item.duration <= 0) return null
-        return mapOf(
-            "id" to id,
-            "title" to item.name,
-            "thumbnail" to largest(item.thumbnails),
-            "duration" to item.duration,
-            "views" to item.viewCount,
-            "date" to item.textualUploadDate,
-        )
-    }
-
-    private fun largest(images: List<Image>?): String? =
-        images?.filter { it.url.startsWith("https://") }?.maxByOrNull { it.height }?.url
 
     /**
      * YouTube ya no ofrece mp4 con imagen y sonido juntos: el vídeo y el audio van en archivos
@@ -400,14 +417,12 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
 
     private companion object {
         const val LOG_TAG = "MysicPlayback"
-        const val DEFAULT_LIMIT = 48
-        const val MAX_LIMIT = 200
         const val MAX_HEIGHT = 720
-        const val CHANNEL_TTL_MS = 10 * 60 * 1000L
+        // Los tokens de continuación de YouTube miden ~4,5 KB desde la segunda página.
+        const val MAX_TOKEN = 16 * 1024
         const val VIDEOS_TAB = "EgZ2aWRlb3PyBgQKAjoA"
         val CODECS = Regex("codecs=\"([^\"]+)\"")
         val VIDEO_ID = Regex("^[A-Za-z0-9_-]{11}$")
-        val VIDEO_ID_IN_URL = Regex("[?&]v=([A-Za-z0-9_-]{11})")
         const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
     }

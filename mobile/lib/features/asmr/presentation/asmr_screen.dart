@@ -21,6 +21,41 @@ class AsmrScreen extends StatefulWidget {
 
 class _AsmrScreenState extends State<AsmrScreen> {
   late Future<AsmrChannel> _channel = AsmrClient.instance.channel();
+  final _scroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_nearEnd);
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  // Al acercarse al final se pide la página siguiente (el canal tiene cientos
+  // de vídeos: se traen según se necesitan).
+  void _nearEnd() {
+    // Tras un fallo no se insiste sola (en bucle): hay un botón «Reintentar».
+    if (AsmrClient.instance.pageFailed.value) return;
+    // Sin dimensiones aún (primer fotograma) no hay nada que medir.
+    if (_scroll.hasClients &&
+        _scroll.position.hasContentDimensions &&
+        _scroll.position.extentAfter < 900) {
+      unawaited(AsmrClient.instance.loadMore());
+    }
+  }
+
+  /// «Reproducir» y «Aleatorio» cuentan con todos los vídeos, no solo con los
+  /// ya cargados: primero se piden las páginas que faltan.
+  Future<void> _playAll({required bool shuffled}) async {
+    final all = await AsmrClient.instance.loadAll();
+    if (!mounted || all == null || all.videos.isEmpty) return;
+    final videos = shuffled ? ([...all.videos]..shuffle()) : all.videos;
+    openAsmrVideo(context, videos, 0);
+  }
 
   Future<void> _reload() async {
     final next = AsmrClient.instance.refresh();
@@ -41,10 +76,10 @@ class _AsmrScreenState extends State<AsmrScreen> {
           FutureBuilder<AsmrChannel>(
             future: _channel,
             builder: (context, snapshot) {
-              final channel = snapshot.data;
+              final first = snapshot.data;
               final top = MediaQuery.paddingOf(context).top;
               final bottom = MediaQuery.paddingOf(context).bottom;
-              if (channel == null) {
+              if (first == null) {
                 return Center(
                   child: snapshot.hasError
                       ? Column(
@@ -61,83 +96,129 @@ class _AsmrScreenState extends State<AsmrScreen> {
                       : const CircularProgressIndicator(),
                 );
               }
-              final videos = channel.videos;
               final width = MediaQuery.sizeOf(context).width;
               final thumb = (width * .4).clamp(130.0, 200.0);
-              return RefreshIndicator(
-                onRefresh: _reload,
-                edgeOffset: top,
-                child: ListView.builder(
-                  padding: EdgeInsets.only(bottom: 24 + bottom),
-                  itemCount: videos.length + 1,
-                  itemBuilder: (context, row) {
-                    if (row == 0) {
-                      return _Header(
-                        channel: channel,
-                        top: top,
-                        onPlay: () => openAsmrVideo(context, videos, 0),
-                        onShuffle: () {
-                          final mixed = [...videos]..shuffle();
-                          openAsmrVideo(context, mixed, 0);
-                        },
-                      );
-                    }
-                    final video = videos[row - 1];
-                    return InkWell(
-                      key: ValueKey('asmr:${video.id}'),
-                      onTap: () => openAsmrVideo(context, videos, row - 1),
-                      // Mantener pulsado: el menú de acciones del vídeo.
-                      onLongPress: () => unawaited(
-                        showAsmrVideoSheet(
-                          context,
-                          video: video,
-                          channelName: channel.name,
-                          onChannelPage: true,
-                          onPlay: () => openAsmrVideo(context, videos, row - 1),
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            AsmrThumbnail(
-                              video: video,
-                              width: thumb,
-                              radius: 12,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    video.title,
-                                    maxLines: 3,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.titleSmall?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  if (video.date != null) ...[
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      video.date!,
-                                      style: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: colors.onSurfaceVariant,
-                                          ),
-                                    ),
-                                  ],
-                                ],
+              return ValueListenableBuilder<AsmrChannel?>(
+                valueListenable: AsmrClient.instance.state,
+                builder: (context, live, _) {
+                  final channel = live ?? first;
+                  final videos = channel.videos;
+                  // Al llegar una página no hay evento de scroll: se vuelve a
+                  // mirar si seguimos cerca del final (o si la lista aún no
+                  // llena la pantalla) para pedir la siguiente.
+                  if (channel.hasMore) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) _nearEnd();
+                    });
+                  }
+                  return RefreshIndicator(
+                    onRefresh: _reload,
+                    edgeOffset: top,
+                    child: ListView.builder(
+                      controller: _scroll,
+                      padding: EdgeInsets.only(bottom: 24 + bottom),
+                      // Una fila más al final mientras faltan páginas.
+                      itemCount: videos.length + 1 + (channel.hasMore ? 1 : 0),
+                      itemBuilder: (context, row) {
+                        if (row == 0) {
+                          return _Header(
+                            channel: channel,
+                            top: top,
+                            onPlay: () => unawaited(_playAll(shuffled: false)),
+                            onShuffle: () =>
+                                unawaited(_playAll(shuffled: true)),
+                          );
+                        }
+                        if (row > videos.length) {
+                          // Cargando la página siguiente; si falló,
+                          // «Reintentar» (antes el indicador giraba para
+                          // siempre).
+                          return ValueListenableBuilder<bool>(
+                            valueListenable: AsmrClient.instance.pageFailed,
+                            builder: (context, failed, _) => Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              child: Center(
+                                child: failed
+                                    ? TextButton.icon(
+                                        onPressed: () => unawaited(
+                                          AsmrClient.instance.loadMore(),
+                                        ),
+                                        icon: const Icon(Icons.refresh_rounded),
+                                        label: const Text(
+                                          'No se pudieron cargar más. Reintentar',
+                                        ),
+                                      )
+                                    : const SizedBox.square(
+                                        dimension: 24,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2.5,
+                                        ),
+                                      ),
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
+                          );
+                        }
+                        final video = videos[row - 1];
+                        return InkWell(
+                          key: ValueKey('asmr:${video.id}'),
+                          onTap: () => openAsmrVideo(context, videos, row - 1),
+                          // Mantener pulsado: el menú de acciones del vídeo.
+                          onLongPress: () => unawaited(
+                            showAsmrVideoSheet(
+                              context,
+                              video: video,
+                              channelName: channel.name,
+                              onChannelPage: true,
+                              onPlay: () =>
+                                  openAsmrVideo(context, videos, row - 1),
+                            ),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                AsmrThumbnail(
+                                  video: video,
+                                  width: thumb,
+                                  radius: 12,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        video.title,
+                                        maxLines: 3,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.titleSmall
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                      ),
+                                      if (video.date != null) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          video.date!,
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                                color: colors.onSurfaceVariant,
+                                              ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  );
+                },
               );
             },
           ),

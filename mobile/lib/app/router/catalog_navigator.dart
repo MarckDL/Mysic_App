@@ -6,9 +6,10 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/network/offline_mode.dart';
 import '../../core/settings/app_settings.dart';
+import '../../features/asmr/data/asmr_playback.dart';
+import '../../features/asmr/presentation/asmr_mini_bar.dart';
 import '../../features/asmr/presentation/asmr_player_screen.dart';
 import '../../features/asmr/presentation/asmr_screen.dart';
-import '../../features/asmr/presentation/asmr_shelf.dart' show AsmrWatch;
 import '../../features/downloads/data/download_store.dart';
 import '../../features/downloads/presentation/downloaded_collection_screen.dart';
 import '../../features/downloads/presentation/downloads_screen.dart';
@@ -196,8 +197,10 @@ class _CatalogNavigatorState extends ConsumerState<CatalogNavigator> {
       ),
       GoRoute(
         path: '/asmr/watch',
-        builder: (context, state) => state.extra is AsmrWatch
-            ? AsmrPlayerScreen(watch: state.extra as AsmrWatch)
+        // La pantalla grande del vídeo en marcha; sin vídeo (p. ej. se cerró
+        // desde la barra), la página del canal.
+        builder: (context, state) => AsmrPlayback.instance.active
+            ? const AsmrPlayerScreen()
             : const AsmrScreen(),
       ),
       GoRoute(
@@ -287,13 +290,22 @@ Widget _mini(Widget child) => WithMiniPlayer(child: child);
 
 /// Una página con el mini reproductor debajo, como las pestañas: así la
 /// canción que suena se sigue viendo y controlando al navegar.
-class WithMiniPlayer extends ConsumerWidget {
+class WithMiniPlayer extends ConsumerStatefulWidget {
   const WithMiniPlayer({super.key, required this.child});
 
   final Widget child;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<WithMiniPlayer> createState() => _WithMiniPlayerState();
+}
+
+class _WithMiniPlayerState extends ConsumerState<WithMiniPlayer> {
+  // La página conserva su estado (el desplazamiento, lo cargado) al aparecer o
+  // desaparecer las barras de abajo, que cambian su lugar en el árbol.
+  final _slot = GlobalKey();
+
+  @override
+  Widget build(BuildContext context) {
     final controller = ref.watch(trackPlaybackControllerProvider);
     LikedTracks? likes;
     try {
@@ -302,24 +314,33 @@ class WithMiniPlayer extends ConsumerWidget {
       likes = null;
     }
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final page = KeyedSubtree(key: _slot, child: widget.child);
     return ListenableBuilder(
-      listenable: controller,
+      listenable: Listenable.merge([controller, AsmrPlayback.instance]),
       builder: (context, _) {
-        // Sin nada en la cola la página va tal cual, sin hueco abajo.
-        if (keyboardOpen ||
-            (controller.current == null && controller.queue.isEmpty)) {
-          return child;
+        final music = controller.current != null || controller.queue.isNotEmpty;
+        // Sin música ni vídeo la página va tal cual, sin hueco abajo.
+        if (keyboardOpen || (!music && !AsmrPlayback.instance.active)) {
+          return page;
         }
         return Scaffold(
-          body: child,
+          body: page,
           bottomNavigationBar: SafeArea(
             top: false,
             child: Padding(
               padding: const EdgeInsets.only(top: 6),
-              child: MiniPlayer(
-                controller: controller,
-                likes: likes,
-                open: () => context.push('/player'),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // El vídeo minimizado, sobre el mini reproductor de música.
+                  const AsmrMiniBar(),
+                  if (music)
+                    MiniPlayer(
+                      controller: controller,
+                      likes: likes,
+                      open: () => context.push('/player'),
+                    ),
+                ],
               ),
             ),
           ),
@@ -367,6 +388,8 @@ class _CatalogShell extends ConsumerWidget {
           : Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                // El vídeo de ASMR minimizado, sobre el mini reproductor.
+                const AsmrMiniBar(),
                 MiniPlayer(
                   controller: controller,
                   likes: likes,

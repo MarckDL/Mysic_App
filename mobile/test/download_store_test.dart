@@ -44,28 +44,21 @@ void main() {
       expect(DownloadStore.refusal(_track), isNull);
     });
 
-    test('un vídeo de más de 20 minutos no', () {
-      const long = CatalogTrack(
-        id: 'youtube:abcdefghijk',
-        title: 'Mix de 2 horas',
-        artistName: 'Canal',
-        durationSeconds: 2 * 60 * 60,
-      );
-      expect(DownloadStore.refusal(long), contains('20 minutos'));
-      const limit = CatalogTrack(
-        id: 'youtube:abcdefghijk',
-        title: 'Justo 20 min',
-        artistName: 'Canal',
-        durationSeconds: 20 * 60,
-      );
-      expect(DownloadStore.refusal(limit), isNull);
-      const over = CatalogTrack(
-        id: 'youtube:abcdefghijk',
-        title: '20 min y un segundo',
-        artistName: 'Canal',
-        durationSeconds: 20 * 60 + 1,
-      );
-      expect(DownloadStore.refusal(over), isNotNull);
+    test('la duración no es un límite: un mix de horas también', () {
+      for (final seconds in [20 * 60, 20 * 60 + 1, 2 * 60 * 60, 12 * 60 * 60]) {
+        expect(
+          DownloadStore.refusal(
+            CatalogTrack(
+              id: 'youtube:abcdefghijk',
+              title: 'Largo',
+              artistName: 'Canal',
+              durationSeconds: seconds,
+            ),
+          ),
+          isNull,
+          reason: '$seconds s',
+        );
+      }
     });
 
     test('un archivo propio, una muestra o la prueba no', () {
@@ -99,10 +92,6 @@ void main() {
       expect(AudioDiskCache.worthKeeping(3 * 60 * 60), isFalse);
       expect(AudioDiskCache.worthKeeping(null), isFalse);
       expect(AudioDiskCache.worthKeeping(0), isFalse);
-    });
-
-    test('las descargas usan el mismo límite', () {
-      expect(DownloadStore.maxTrackSeconds, AudioDiskCache.maxTrackSeconds);
     });
   });
 
