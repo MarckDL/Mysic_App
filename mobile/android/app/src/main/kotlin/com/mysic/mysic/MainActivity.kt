@@ -106,7 +106,25 @@ class MainActivity : AudioServiceActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             DevicePlaybackResolver.CHANNEL,
         ).setMethodCallHandler(playbackResolver)
+        // Sección ASMR: vídeos de un canal de YouTube.
+        MethodChannel(messenger, "com.mysic/asmr").setMethodCallHandler(asmrVideos)
+        // Pantalla encendida mientras suena un vídeo.
+        MethodChannel(messenger, "com.mysic/screen").setMethodCallHandler { call, result ->
+            if (call.method != "keepOn") {
+                result.notImplemented()
+            } else {
+                val on = call.arguments as? Boolean ?: false
+                if (on) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                result.success(null)
+            }
+        }
     }
+
+    private val asmrVideos by lazy { AsmrVideos(filesDir) }
 
     private companion object {
         const val YTM_LOGIN = 4711
@@ -122,6 +140,9 @@ class MainActivity : AudioServiceActivity() {
         MethodChannel(messenger, "com.mysic/ytm").setMethodCallHandler(null)
         MethodChannel(messenger, "com.mysic/widget").setMethodCallHandler(null)
         MethodChannel(messenger, "com.mysic/share").setMethodCallHandler(null)
+        MethodChannel(messenger, "com.mysic/asmr").setMethodCallHandler(null)
+        MethodChannel(messenger, "com.mysic/screen").setMethodCallHandler(null)
+        asmrVideos.close()
         playbackResolver.close()
         super.cleanUpFlutterEngine(flutterEngine)
     }

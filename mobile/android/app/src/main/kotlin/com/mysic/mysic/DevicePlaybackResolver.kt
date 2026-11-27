@@ -547,7 +547,12 @@ internal class DevicePlaybackResolver(
     private fun initializeExtractor() {
         if (initialized.compareAndSet(false, true)) {
             try {
-                NewPipe.init(downloader)
+                // Español: la sección ASMR comparte este extractor y muestra títulos y fechas.
+                NewPipe.init(
+                    downloader,
+                    org.schabi.newpipe.extractor.localization.Localization("es", "ES"),
+                    org.schabi.newpipe.extractor.localization.ContentCountry("ES"),
+                )
             } catch (error: Throwable) {
                 initialized.set(false)
                 throw error

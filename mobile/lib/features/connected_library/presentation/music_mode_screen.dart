@@ -15,6 +15,7 @@ import '../../authentication/presentation/account_screen.dart'
 import '../../playback/application/playback_providers.dart';
 import '../../playback/application/track_playback_controller.dart';
 import '../../playback/domain/track_audio_engine.dart' show TrackAudioPhase;
+import '../../asmr/presentation/asmr_shelf.dart';
 import '../../radio/presentation/radio_shelf.dart';
 import '../../search/presentation/catalog_widgets.dart' show TrackArtwork;
 import '../../search/presentation/item_sheet.dart';
@@ -2518,6 +2519,8 @@ class _MusicPageState extends ConsumerState<_MusicPage>
       } else {
         rows.add(block);
       }
+      // ASMR: justo debajo de Radio.
+      rows.insert(rows.indexOf(block) + 1, const AsmrShelf());
     }
     // Inicio entra en cascada: cada sección aparece un instante después de la
     // anterior (las lejanas, construidas al desplazar, aparecen sin espera).

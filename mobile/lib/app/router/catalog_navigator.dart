@@ -6,6 +6,9 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/network/offline_mode.dart';
 import '../../core/settings/app_settings.dart';
+import '../../features/asmr/presentation/asmr_player_screen.dart';
+import '../../features/asmr/presentation/asmr_screen.dart';
+import '../../features/asmr/presentation/asmr_shelf.dart' show AsmrWatch;
 import '../../features/downloads/data/download_store.dart';
 import '../../features/downloads/presentation/downloaded_collection_screen.dart';
 import '../../features/downloads/presentation/downloads_screen.dart';
@@ -185,6 +188,17 @@ class _CatalogNavigatorState extends ConsumerState<CatalogNavigator> {
       GoRoute(
         path: '/player',
         builder: (context, state) => const PlayerScreen(),
+      ),
+      // Sección ASMR: la página del canal y el reproductor de vídeo.
+      GoRoute(
+        path: '/asmr',
+        builder: (context, state) => _mini(const AsmrScreen()),
+      ),
+      GoRoute(
+        path: '/asmr/watch',
+        builder: (context, state) => state.extra is AsmrWatch
+            ? AsmrPlayerScreen(watch: state.extra as AsmrWatch)
+            : const AsmrScreen(),
       ),
       GoRoute(
         path: '/settings',

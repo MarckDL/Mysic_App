@@ -94,11 +94,22 @@ class _PlayerCoverCarouselState extends State<PlayerCoverCarousel> {
     super.dispose();
   }
 
+  /// Vuelve a alinear la portada con la canción cuando termina un movimiento
+  /// (deslizamiento o animación) durante el cual cambió la canción: sin esto,
+  /// el cambio se descartaba y la portada se quedaba en la anterior o la
+  /// siguiente mientras el título y la cola ya mostraban la actual.
+  void _resync() {
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _follow();
+    });
+  }
+
   void _follow() {
     final pages = _pageController;
     final target = _player.index;
-    if (pages == null || !pages.hasClients || target < 0 || _settling) return;
-    if (pages.position.isScrollingNotifier.value) return;
+    if (pages == null || !pages.hasClients || target < 0) return;
+    if (_settling || pages.position.isScrollingNotifier.value) return;
     final page = pages.page?.round();
     if (page == null || page == target) return;
     // Solo una vecina se anima: es un cambio de canción y el deslizamiento es
@@ -115,7 +126,10 @@ class _PlayerCoverCarouselState extends State<PlayerCoverCarousel> {
             duration: const Duration(milliseconds: 320),
             curve: Curves.easeOutCubic,
           )
-          .whenComplete(() => _settling = false),
+          .whenComplete(() {
+            _settling = false;
+            _resync();
+          }),
     );
   }
 
@@ -164,47 +178,53 @@ class _PlayerCoverCarouselState extends State<PlayerCoverCarousel> {
           final pages = _controllerFor(
             ((side + _spacing) / box.maxWidth).clamp(.4, 1.0).toDouble(),
           );
-          return PageView.builder(
-            controller: pages,
-            itemCount: queue.length,
-            onPageChanged: _onPageChanged,
-            // Con «repetir canción» no hay a dónde deslizar.
-            physics: _player.repeat == PlaybackRepeat.one
-                ? const NeverScrollableScrollPhysics()
-                : const BouncingScrollPhysics(),
-            itemBuilder: (context, index) => AnimatedBuilder(
-              animation: pages,
-              builder: (context, _) {
-                // Cuánto se aleja esta página del centro: 0 la que suena, 1
-                // una vecina entera.
-                final page = pages.hasClients && pages.position.haveDimensions
-                    ? pages.page ?? index.toDouble()
-                    : pages.initialPage.toDouble();
-                final distance = (page - index).abs().clamp(0.0, 1.0);
-                return Center(
-                  child: Transform.scale(
-                    scale: 1 - .06 * distance,
-                    child: _Cover(
-                      key: ValueKey('cover:${queue[index].id}:$index'),
-                      size: side,
-                      url: queue[index].isLive && index == _player.index
-                          ? _player.liveArtwork
-                          : queue[index].thumbnailUrl,
-                      live:
-                          queue[index].isLive &&
-                          !(index == _player.index &&
-                              _player.liveArtwork != null),
-                      liveColors: queue[index].liveColors,
-                      liveLogo: queue[index].liveLogo,
-                      dim: .35 * distance,
-                      // Tocar una vecina salta a ella.
-                      onTap: distance > .5
-                          ? () => unawaited(_player.jump(index))
-                          : null,
+          return NotificationListener<ScrollEndNotification>(
+            onNotification: (_) {
+              _resync();
+              return false;
+            },
+            child: PageView.builder(
+              controller: pages,
+              itemCount: queue.length,
+              onPageChanged: _onPageChanged,
+              // Con «repetir canción» no hay a dónde deslizar.
+              physics: _player.repeat == PlaybackRepeat.one
+                  ? const NeverScrollableScrollPhysics()
+                  : const BouncingScrollPhysics(),
+              itemBuilder: (context, index) => AnimatedBuilder(
+                animation: pages,
+                builder: (context, _) {
+                  // Cuánto se aleja esta página del centro: 0 la que suena, 1
+                  // una vecina entera.
+                  final page = pages.hasClients && pages.position.haveDimensions
+                      ? pages.page ?? index.toDouble()
+                      : pages.initialPage.toDouble();
+                  final distance = (page - index).abs().clamp(0.0, 1.0);
+                  return Center(
+                    child: Transform.scale(
+                      scale: 1 - .06 * distance,
+                      child: _Cover(
+                        key: ValueKey('cover:${queue[index].id}:$index'),
+                        size: side,
+                        url: queue[index].isLive && index == _player.index
+                            ? _player.liveArtwork
+                            : queue[index].thumbnailUrl,
+                        live:
+                            queue[index].isLive &&
+                            !(index == _player.index &&
+                                _player.liveArtwork != null),
+                        liveColors: queue[index].liveColors,
+                        liveLogo: queue[index].liveLogo,
+                        dim: .35 * distance,
+                        // Tocar una vecina salta a ella.
+                        onTap: distance > .5
+                            ? () => unawaited(_player.jump(index))
+                            : null,
+                      ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
           );
         },

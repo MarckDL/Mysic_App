@@ -60,7 +60,11 @@ internal class VisionOsClient(client: OkHttpClient, private val dir: File?) {
     /** Cabecera `User-Agent` con la que hay que pedir el audio (va ligada al cliente). */
     val userAgent: String get() = profile.userAgent
 
-    fun resolve(videoId: String): Format {
+    fun resolve(videoId: String): Format =
+        pickAudio(player(videoId)) ?: throw DirectFailure("NO_AUDIO", "sin formato de audio con URL")
+
+    /** La respuesta `player` completa (formatos de audio y vídeo con URL directa), ya comprobada. */
+    fun player(videoId: String): JSONObject {
         var visitorData = visitorData(force = false)
         var response = requestPlayer(videoId, visitorData)
         // YouTube pide "confirmar que no eres un bot" cuando el visitante ya no vale: se renueva una vez.
@@ -73,7 +77,7 @@ internal class VisionOsClient(client: OkHttpClient, private val dir: File?) {
             val reason = response.optJSONObject("playabilityStatus")?.optString("reason").orEmpty()
             throw DirectFailure(status.ifEmpty { "UNKNOWN" }, "$status $reason".trim())
         }
-        return pickAudio(response) ?: throw DirectFailure("NO_AUDIO", "sin formato de audio con URL")
+        return response
     }
 
     /** Calienta lo que tarda más en el primer toque del día: el visitante y la conexión TLS. */

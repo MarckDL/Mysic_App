@@ -460,31 +460,34 @@ class _PendingProgress extends StatelessWidget {
 
 /// La portada guardada con la canción; si falta, la de la red o su caché.
 class DownloadCover extends StatelessWidget {
-  const DownloadCover({super.key, required this.track});
+  const DownloadCover({super.key, required this.track, this.size = 48});
 
   final DownloadedTrack track;
+  final double size;
 
   @override
   Widget build(BuildContext context) => FutureBuilder<File?>(
     future: DownloadStore.instance.coverFile(track.id),
     builder: (context, snapshot) {
       final file = snapshot.data;
-      if (file == null) return TrackArtwork(url: track.thumbnailUrl, size: 48);
+      if (file == null) {
+        return TrackArtwork(url: track.thumbnailUrl, size: size);
+      }
       return ClipRRect(
         borderRadius: BorderRadius.circular(8),
         child: SizedBox.square(
-          dimension: 48,
+          dimension: size,
           // Las miniaturas de vídeo llevan franjas negras: se amplían.
           child: Transform.scale(
             scale: TrackArtwork.zoomFor(track.thumbnailUrl),
             child: Image.file(
               file,
-              width: 48,
-              height: 48,
+              width: size,
+              height: size,
               fit: BoxFit.cover,
-              cacheWidth: 144,
+              cacheWidth: (size * 3).round(),
               errorBuilder: (context, error, stack) =>
-                  TrackArtwork(url: track.thumbnailUrl, size: 48),
+                  TrackArtwork(url: track.thumbnailUrl, size: size),
             ),
           ),
         ),

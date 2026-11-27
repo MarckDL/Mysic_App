@@ -10,6 +10,7 @@ import '../../playback/application/playback_providers.dart';
 import '../../search/presentation/catalog_widgets.dart';
 import '../../search/presentation/music_tiles.dart' show AlbumDiscArt;
 import '../data/download_store.dart';
+import 'downloads_screen.dart' show DownloadCover;
 
 /// La página de un álbum o una playlist descargados. Se ve igual que la página
 /// normal del álbum (la portada con su medio disco, el título, el artista y las
@@ -209,18 +210,26 @@ class _DownloadedCollectionScreenState
                       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
                       child: Row(
                         children: [
-                          SizedBox(
-                            width: 32,
-                            child: Text(
-                              '${index + 1}',
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: colors.onSurfaceVariant,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
+                          // En una playlist cada canción lleva su portada (la
+                          // guardada en el teléfono); en un álbum, el número.
+                          if (collection.album)
+                            SizedBox(
+                              width: 32,
+                              child: Text(
+                                '${index + 1}',
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
                               ),
+                            )
+                          else
+                            Padding(
+                              padding: const EdgeInsets.only(right: 12),
+                              child: DownloadCover(track: track),
                             ),
-                          ),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
