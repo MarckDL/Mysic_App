@@ -13,29 +13,58 @@ class AsmrVideo {
     this.durationSeconds,
     this.views,
     this.date,
+    this.thumbnailFile,
   });
 
   final String id;
   final String title;
   final String? thumbnail;
   final int? durationSeconds;
-  final int? views;
+
+  /// Las vistas tal como las escribe YouTube («47 K visualizaciones»).
+  final String? views;
+
+  /// Cuándo se subió («hace 5 días»).
   final String? date;
+
+  /// La miniatura guardada en el teléfono (solo en los vídeos descargados).
+  final String? thumbnailFile;
 
   static AsmrVideo? fromMap(Object? raw) {
     if (raw is! Map) return null;
     final id = raw['id'], title = raw['title'];
     if (id is! String || title is! String) return null;
     int? number(Object? value) => value is int && value > 0 ? value : null;
+    String? text(Object? value) =>
+        value is String && value.trim().isNotEmpty ? value : null;
     return AsmrVideo(
       id: id,
       title: title,
-      thumbnail: raw['thumbnail'] as String?,
+      thumbnail: text(raw['thumbnail']),
       durationSeconds: number(raw['duration']),
-      views: number(raw['views']),
-      date: raw['date'] as String?,
+      views: text(raw['views']),
+      date: text(raw['date']),
+      thumbnailFile: text(raw['thumbnailFile']),
     );
   }
+
+  /// «47 K visualizaciones • hace 5 días» (lo que haya de las dos cosas).
+  String get meta => [?views, ?date].join(' • ');
+}
+
+/// Lo que se ve al abrir un vídeo: vistas exactas, fecha y Me gusta.
+@immutable
+class AsmrDetails {
+  const AsmrDetails({this.views, this.date, this.likes});
+
+  final String? views;
+  final String? date;
+
+  /// Los Me gusta, abreviados por YouTube («1,5 K»).
+  final String? likes;
+
+  /// «50.411 visualizaciones • 21 nov 2026».
+  String get meta => [?views, ?date].join(' • ');
 }
 
 /// El canal con sus vídeos, del más nuevo al más antiguo.
@@ -204,6 +233,29 @@ class AsmrClient {
     }
     return state.value;
   }
+
+  final _details = <String, Future<AsmrDetails?>>{};
+
+  /// Vistas exactas, fecha y Me gusta de [id]. Se piden una vez por vídeo; si
+  /// no se pueden (sin internet) devuelve null y no estorba.
+  Future<AsmrDetails?> details(String id) => _details.putIfAbsent(id, () async {
+    try {
+      final raw = await _channel.invokeMapMethod<String, Object?>('details', {
+        'id': id,
+      });
+      String? text(Object? value) =>
+          value is String && value.trim().isNotEmpty ? value : null;
+      return AsmrDetails(
+        views: text(raw?['views']),
+        date: text(raw?['date']),
+        likes: text(raw?['likes']),
+      );
+    } on PlatformException {
+      // Para que se vuelva a intentar la próxima vez que se pida.
+      unawaited(Future<void>.microtask(() => _details.remove(id)));
+      return null;
+    }
+  });
 
   Future<AsmrStream> stream(String id) async {
     final raw = await _channel.invokeMapMethod<String, Object?>('stream', {

@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/network/offline_mode.dart';
 import '../../../core/settings/app_settings.dart';
 import '../../playback/application/playback_providers.dart';
+import 'downloaded_badge.dart';
 import '../../connected_library/domain/music_mode.dart'
     show MusicAlbum, MusicPlaylist;
 import '../../connected_library/presentation/track_sheet.dart'
@@ -466,7 +467,10 @@ class DownloadCover extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<File?>(
+  Widget build(BuildContext context) =>
+      Stack(children: [_cover(), DownloadedBadge.corner(track.id)]);
+
+  Widget _cover() => FutureBuilder<File?>(
     future: DownloadStore.instance.coverFile(track.id),
     builder: (context, snapshot) {
       final file = snapshot.data;

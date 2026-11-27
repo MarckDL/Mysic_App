@@ -595,6 +595,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
         url: track.thumbnailUrl,
         title: track.title,
         subtitle: track.artist,
+        videoId: track.id,
         onTap: _canPlay(track) ? () => _playOne(track) : null,
         onLongPress: () => _hold(track),
       );
@@ -928,6 +929,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                 child: SongRow(
                   key: ValueKey('download:${track.id}'),
                   url: track.thumbnailUrl,
+                  videoId: track.id,
                   title: track.title,
                   subtitle:
                       sort.key == DownloadSortKey.album &&

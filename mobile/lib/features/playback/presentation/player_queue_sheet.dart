@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../../downloads/presentation/downloaded_badge.dart';
+import '../../search/data/track_views.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -357,16 +359,27 @@ class _QueueTrackTile extends StatelessWidget {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         selected: selected,
         selectedTileColor: colors.primary.withValues(alpha: .13),
-        leading: TrackArtwork(url: track.thumbnailUrl, size: 44),
+        leading: Stack(
+          children: [
+            TrackArtwork(url: track.thumbnailUrl, size: 44),
+            DownloadedBadge.corner(
+              track.id.startsWith('youtube:') ? track.id.substring(8) : null,
+            ),
+          ],
+        ),
         title: Text(track.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-        subtitle: Text(
-          [
+        subtitle: SubtitleWithViews(
+          subtitle: [
             if (autoplay) 'Radio',
             track.artistName,
             if (track.durationLabel case final duration?) duration,
           ].join(' · '),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+          videoId: track.id.startsWith('youtube:')
+              ? track.id.substring(8)
+              : null,
+          style: Theme.of(
+            context,
+          ).textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
         ),
         onTap: onTap,
         trailing: selected

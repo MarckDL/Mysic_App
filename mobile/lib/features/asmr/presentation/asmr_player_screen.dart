@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
+import '../data/asmr_client.dart';
 import '../data/asmr_playback.dart';
+import 'asmr_sheet.dart';
 import 'asmr_thumbnail.dart';
 
 /// La pantalla grande del vídeo de ASMR. El vídeo en sí vive en
@@ -218,19 +220,9 @@ class _AsmrPlayerScreenState extends State<AsmrPlayerScreen>
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                                if (current.date != null)
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 4),
-                                    child: Text(
-                                      current.date!,
-                                      style: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: theme
-                                                .colorScheme
-                                                .onSurfaceVariant,
-                                          ),
-                                    ),
-                                  ),
+                                // Vistas exactas, fecha y Me gusta (la cola solo
+                                // trae vistas abreviadas y fecha relativa).
+                                _Details(video: current),
                                 if (upcoming.isNotEmpty)
                                   Padding(
                                     padding: const EdgeInsets.only(top: 18),
@@ -251,6 +243,18 @@ class _AsmrPlayerScreenState extends State<AsmrPlayerScreen>
                         return InkWell(
                           key: ValueKey('next:${video.id}'),
                           onTap: () => unawaited(_playback.jump(at)),
+                          // Mantener pulsado un vídeo de la cola: el mismo menú de
+                          // acciones que en el Inicio y en la página del canal.
+                          onLongPress: () => unawaited(
+                            showAsmrVideoSheet(
+                              context,
+                              video: video,
+                              channelName:
+                                  AsmrClient.instance.state.value?.name ??
+                                  'Kaori Ino',
+                              onPlay: () => unawaited(_playback.jump(at)),
+                            ),
+                          ),
                           child: Padding(
                             padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
                             child: Row(
@@ -263,13 +267,39 @@ class _AsmrPlayerScreenState extends State<AsmrPlayerScreen>
                                 ),
                                 const SizedBox(width: 12),
                                 Expanded(
-                                  child: Text(
-                                    video.title,
-                                    maxLines: 3,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.bodyMedium?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                    ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        video.title,
+                                        maxLines: 3,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodyMedium
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                      ),
+                                      // Antes desaparecían las vistas y la
+                                      // fecha de subida al entrar en la cola.
+                                      if (video.meta.isNotEmpty)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 3,
+                                          ),
+                                          child: Text(
+                                            video.meta,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                                  color: theme
+                                                      .colorScheme
+                                                      .onSurfaceVariant,
+                                                ),
+                                          ),
+                                        ),
+                                    ],
                                   ),
                                 ),
                               ],
@@ -287,6 +317,60 @@ class _AsmrPlayerScreenState extends State<AsmrPlayerScreen>
       );
     },
   );
+}
+
+/// Vistas, fecha y Me gusta del vídeo que suena. Muestra enseguida lo que ya
+/// se sabe (la fecha y las vistas de la lista) y lo mejora cuando llegan los
+/// datos exactos; sin internet se queda con lo de la lista.
+class _Details extends StatelessWidget {
+  const _Details({required this.video});
+
+  final AsmrVideo video;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return FutureBuilder<AsmrDetails?>(
+      // Un vídeo nuevo, otra consulta.
+      key: ValueKey('details:${video.id}'),
+      future: AsmrClient.instance.details(video.id),
+      builder: (context, snapshot) {
+        final details = snapshot.data;
+        final meta = (details?.meta.isNotEmpty ?? false)
+            ? details!.meta
+            : video.meta;
+        final likes = details?.likes;
+        if (meta.isEmpty && likes == null) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Wrap(
+            spacing: 14,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (meta.isNotEmpty) Text(meta, style: muted),
+              if (likes != null)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.thumb_up_alt_outlined,
+                      size: 14,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(likes, style: muted),
+                  ],
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
 }
 
 /// La imagen del vídeo con sus controles encima.

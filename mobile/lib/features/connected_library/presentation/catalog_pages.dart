@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../../downloads/presentation/downloaded_badge.dart';
+import '../../search/data/track_views.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -496,6 +498,7 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
                         url: track.thumbnailUrl,
                         title: track.title,
                         subtitle: track.artist,
+                        videoId: track.id,
                         onTap: () => _playTracks(context, ref, songs, index),
                         onLongPress: () =>
                             unawaited(showTrackSheet(context, ref, track)),
@@ -1030,6 +1033,7 @@ class _ArtistMoreScreenState extends ConsumerState<ArtistMoreScreen>
                 url: track.thumbnailUrl,
                 title: track.title,
                 subtitle: track.artist,
+                videoId: track.id,
                 onTap: () => _playTracks(context, ref, tracks, index),
                 onLongPress: () =>
                     unawaited(showTrackSheet(context, ref, track)),
@@ -1194,10 +1198,10 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                                Text(
-                                  track.artist,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                // El artista y, a su lado, las visualizaciones.
+                                SubtitleWithViews(
+                                  subtitle: track.artist,
+                                  videoId: track.id,
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: colors.onSurfaceVariant,
                                   ),
@@ -1205,6 +1209,8 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
                               ],
                             ),
                           ),
+                          // Marca de canción descargada.
+                          DownloadedBadge(videoId: track.id, startPadding: 10),
                           if (track.durationSeconds > 0)
                             Padding(
                               padding: const EdgeInsets.only(left: 12),

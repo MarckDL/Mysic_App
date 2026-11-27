@@ -4,8 +4,9 @@ import 'package:flutter/material.dart';
 
 import '../../../core/images/disk_cached_image.dart';
 import '../../connected_library/presentation/catalog_pages.dart'
-    show FloatingBack, StatusScrim;
+    show FloatingBack;
 import '../data/asmr_client.dart';
+import '../data/asmr_downloads.dart';
 import 'asmr_sheet.dart';
 import 'asmr_shelf.dart' show AsmrShelf, openAsmrVideo;
 import 'asmr_thumbnail.dart';
@@ -27,6 +28,8 @@ class _AsmrScreenState extends State<AsmrScreen> {
   void initState() {
     super.initState();
     _scroll.addListener(_nearEnd);
+    // Para marcar los vídeos ya descargados.
+    unawaited(AsmrDownloads.instance.load());
   }
 
   @override
@@ -123,7 +126,6 @@ class _AsmrScreenState extends State<AsmrScreen> {
                         if (row == 0) {
                           return _Header(
                             channel: channel,
-                            top: top,
                             onPlay: () => unawaited(_playAll(shuffled: false)),
                             onShuffle: () =>
                                 unawaited(_playAll(shuffled: true)),
@@ -198,10 +200,10 @@ class _AsmrScreenState extends State<AsmrScreen> {
                                               fontWeight: FontWeight.w600,
                                             ),
                                       ),
-                                      if (video.date != null) ...[
+                                      if (video.meta.isNotEmpty) ...[
                                         const SizedBox(height: 4),
                                         Text(
-                                          video.date!,
+                                          video.meta,
                                           style: theme.textTheme.bodySmall
                                               ?.copyWith(
                                                 color: colors.onSurfaceVariant,
@@ -222,7 +224,6 @@ class _AsmrScreenState extends State<AsmrScreen> {
               );
             },
           ),
-          const StatusScrim(),
           Positioned(
             top: MediaQuery.paddingOf(context).top + 8,
             left: 12,
@@ -234,91 +235,135 @@ class _AsmrScreenState extends State<AsmrScreen> {
   }
 }
 
+/// El encabezado igual que el de los demás artistas: la foto a todo el ancho
+/// (cuadrada, sin recorte redondo), fundida con el fondo, y debajo el nombre
+/// con los botones de reproducir.
 class _Header extends StatelessWidget {
   const _Header({
     required this.channel,
-    required this.top,
     required this.onPlay,
     required this.onShuffle,
   });
 
   final AsmrChannel channel;
-  final double top;
   final VoidCallback onPlay;
   final VoidCallback onShuffle;
+
+  /// YouTube sirve el avatar en el tamaño que dice la URL (`=s160-…`): para
+  /// llenar el ancho de la pantalla se pide uno grande.
+  static String _large(String url) =>
+      url.replaceFirst(RegExp(r'=s\d+'), '=s1080');
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context), colors = theme.colorScheme;
+    final paper = colors.surface;
     final avatar = channel.avatar;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16, top + 64, 16, 12),
-      child: Column(
+    // 1:1 como en las páginas de artista, con tope para pantallas anchas.
+    final side = MediaQuery.sizeOf(context).width.clamp(0.0, 520.0).toDouble();
+    final count =
+        '${channel.videos.length}${channel.hasMore ? '+' : ''} vídeos';
+    return SizedBox(
+      height: side,
+      child: Stack(
+        fit: StackFit.expand,
         children: [
-          ClipOval(
-            child: SizedBox.square(
-              dimension: 132,
-              child: avatar == null
-                  ? ColoredBox(
-                      color: colors.surfaceContainerHigh,
-                      child: Icon(
-                        Icons.spa_rounded,
-                        size: 56,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    )
-                  : Image(
-                      image: ResizeImage.resizeIfNeeded(
-                        396,
-                        null,
-                        DiskCachedImage(avatar),
-                      ),
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) =>
-                          ColoredBox(color: colors.surfaceContainerHigh),
-                    ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Text(
-            channel.name,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.headlineMedium?.copyWith(
-              fontSize: 28,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Artista • ${AsmrShelf.title}',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: colors.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '${channel.videos.length} vídeos',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: colors.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              FilledButton.icon(
-                onPressed: channel.videos.isEmpty ? null : onPlay,
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: const Text('Reproducir'),
+          if (avatar == null)
+            ColoredBox(
+              color: colors.surfaceContainerHigh,
+              child: Icon(
+                Icons.person_outline,
+                size: side / 3,
+                color: colors.onSurfaceVariant,
               ),
-              const SizedBox(width: 12),
-              OutlinedButton.icon(
-                onPressed: channel.videos.isEmpty ? null : onShuffle,
-                icon: const Icon(Icons.shuffle_rounded),
-                label: const Text('Aleatorio'),
+            )
+          else
+            Image(
+              image: ResizeImage.resizeIfNeeded(
+                (side * MediaQuery.devicePixelRatioOf(context)).round(),
+                null,
+                DiskCachedImage(_large(avatar)),
               ),
-            ],
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) =>
+                  ColoredBox(color: colors.surfaceContainerHigh),
+            ),
+          // Velo que funde la foto con el fondo en el 70 % inferior (el mismo
+          // de las demás páginas de artista).
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: const [0, .3, .55, .78, 1],
+                colors: [
+                  paper.withValues(alpha: .25),
+                  paper.withValues(alpha: 0),
+                  paper.withValues(alpha: .32),
+                  paper.withValues(alpha: .82),
+                  paper,
+                ],
+              ),
+            ),
+          ),
+          Positioned(
+            left: 16,
+            right: 12,
+            bottom: 8,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'ARTISTA',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          letterSpacing: 1,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      Text(
+                        channel.name,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.headlineMedium?.copyWith(
+                          fontSize: 28,
+                          height: 1.14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          '${AsmrShelf.title} • $count',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                // Los mismos botones redondos que las demás páginas de artista.
+                IconButton.outlined(
+                  tooltip: 'Aleatorio',
+                  onPressed: channel.videos.isEmpty ? null : onShuffle,
+                  icon: const Icon(Icons.shuffle_rounded),
+                ),
+                const SizedBox(width: 6),
+                IconButton.filled(
+                  tooltip: 'Reproducir',
+                  iconSize: 30,
+                  onPressed: channel.videos.isEmpty ? null : onPlay,
+                  icon: const Icon(Icons.play_arrow_rounded),
+                ),
+              ],
+            ),
           ),
         ],
       ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../search/data/track_views.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -242,10 +243,9 @@ class _DownloadedCollectionScreenState
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                                Text(
-                                  track.artist,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                SubtitleWithViews(
+                                  subtitle: track.artist,
+                                  videoId: track.id,
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: colors.onSurfaceVariant,
                                   ),

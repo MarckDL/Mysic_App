@@ -2410,6 +2410,7 @@ class _MusicPageState extends ConsumerState<_MusicPage>
                       key: ValueKey('top:${item.id}'),
                       title: item.title,
                       artist: item.artist,
+                      videoId: item.id,
                       plays: item.playCount,
                       url: item.thumbnailUrl,
                       onTap: play,
@@ -2422,6 +2423,7 @@ class _MusicPageState extends ConsumerState<_MusicPage>
                       rank: rank,
                       title: item.title,
                       artist: item.artist,
+                      videoId: item.id,
                       plays: item.playCount,
                       url: item.thumbnailUrl,
                       onTap: play,
@@ -2442,6 +2444,7 @@ class _MusicPageState extends ConsumerState<_MusicPage>
               item,
               SongRow(
                 key: ValueKey('track:$index:${item.id}'),
+                videoId: item.id,
                 playback: player,
                 isCurrent: () => player?.current?.id == 'youtube:${item.id}',
                 isRunning: () => player?.phase == TrackAudioPhase.playing,

@@ -9,6 +9,7 @@ import '../../../core/network/offline_mode.dart';
 import '../../playback/application/playback_providers.dart';
 import '../../playback/application/track_playback_controller.dart';
 import '../data/asmr_client.dart';
+import '../data/asmr_downloads.dart';
 import '../data/asmr_playback.dart';
 import 'asmr_sheet.dart';
 import 'asmr_thumbnail.dart';
@@ -31,6 +32,13 @@ class AsmrShelf extends StatefulWidget {
 
 class _AsmrShelfState extends State<AsmrShelf> {
   late Future<AsmrChannel> _channel = AsmrClient.instance.channel();
+
+  @override
+  void initState() {
+    super.initState();
+    // Para marcar los vídeos ya descargados.
+    unawaited(AsmrDownloads.instance.load());
+  }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<AsmrChannel>(
@@ -85,7 +93,7 @@ class _AsmrShelfState extends State<AsmrShelf> {
               // Caben una y media: la siguiente asoma por el borde.
               final width = (box.maxWidth * .62).clamp(180.0, 260.0);
               return SizedBox(
-                height: width * 9 / 16 + 52,
+                height: width * 9 / 16 + 70,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   clipBehavior: Clip.none,
@@ -118,7 +126,9 @@ class _AsmrShelfState extends State<AsmrShelf> {
 
 /// Abre el reproductor en el vídeo [index] de [videos] (la cadena que sigue).
 void openAsmrVideo(BuildContext context, List<AsmrVideo> videos, int index) {
-  if (OfflineMode.instance.active) {
+  // Sin internet solo se abren los vídeos descargados.
+  if (OfflineMode.instance.active &&
+      !AsmrDownloads.instance.isSaved(videos[index].id)) {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Los vídeos necesitan internet.')),
     );
@@ -179,6 +189,19 @@ class AsmrVideoCard extends StatelessWidget {
                   height: 1.2,
                 ),
               ),
+              // Vistas y cuándo se subió.
+              if (video.meta.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    video.meta,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
             ],
           ),
         ),

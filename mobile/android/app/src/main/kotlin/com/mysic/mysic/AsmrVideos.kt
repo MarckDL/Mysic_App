@@ -35,6 +35,11 @@ import java.util.concurrent.Executors
 internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHandler, AutoCloseable {
     private val http = OkHttpClient.Builder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build()
     private val vision = VisionOsClient(http, filesDir)
+
+    // Las descargas son largas: sin plazo total por llamada, solo por inactividad.
+    private val downloadHttp = http.newBuilder().callTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS).build()
+    private val downloads: AsmrDownloads? = filesDir?.let { AsmrDownloads(it, downloadHttp, vision, MAX_HEIGHT) }
     private val executor: ExecutorService = Executors.newFixedThreadPool(3)
     private val main = Handler(Looper.getMainLooper())
     private val lock = Any()
@@ -69,6 +74,53 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
                     return
                 }
                 run(result, "stream") { stream(id) }
+            }
+            // Vistas, fecha exacta y Me gusta de un vídeo.
+            "details" -> {
+                val id = call.argument<String>("id")
+                if (id == null || !VIDEO_ID.matches(id)) {
+                    result.error("BAD_ID", "Vídeo no válido", null)
+                    return
+                }
+                run(result, "details") { details(id) }
+            }
+            // Visualizaciones de varias canciones o vídeos (para las filas de las listas).
+            "viewCounts" -> {
+                val ids = call.argument<List<String>>("ids")?.filter { VIDEO_ID.matches(it) }?.distinct()?.take(MAX_VIEW_IDS)
+                if (ids.isNullOrEmpty()) {
+                    result.success(emptyMap<String, Long>())
+                    return
+                }
+                run(result, "viewCounts") { viewCounts(ids) }
+            }
+            // Descargas de vídeo guardadas en el teléfono.
+            "download" -> {
+                val id = call.argument<String>("id")
+                val store = downloads
+                if (id == null || !VIDEO_ID.matches(id) || store == null) {
+                    result.error("BAD_ID", "Vídeo no válido", null)
+                    return
+                }
+                val meta = mapOf(
+                    "title" to call.argument<String>("title"),
+                    "date" to call.argument<String>("date"),
+                    "views" to call.argument<String>("views"),
+                    "thumbnail" to call.argument<String>("thumbnail"),
+                    "channel" to call.argument<String>("channel"),
+                )
+                store.start(id, meta, (call.argument<Number>("duration") ?: 0).toLong())
+                result.success(null)
+            }
+            "downloadProgress" -> result.success(downloads?.progress() ?: emptyMap<String, Any>())
+            "downloads" -> result.success(downloads?.list() ?: emptyList<Any>())
+            "cancelDownload", "deleteDownload" -> {
+                val id = call.argument<String>("id")
+                if (id == null || !VIDEO_ID.matches(id)) {
+                    result.error("BAD_ID", "Vídeo no válido", null)
+                    return
+                }
+                if (call.method == "cancelDownload") downloads?.cancel(id) else downloads?.delete(id)
+                result.success(null)
             }
             else -> result.notImplemented()
         }
@@ -171,6 +223,12 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
         val parts = meta?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")
             ?.optJSONArray("metadataRows")?.optJSONObject(0)?.optJSONArray("metadataParts")
         val date = parts?.optJSONObject(parts.length() - 1)?.optJSONObject("text")?.optString("content")
+        // «47 K visualizaciones • hace 5 días»: las vistas son la primera parte, si hay dos.
+        val views = if (parts != null && parts.length() >= 2) {
+            parts.optJSONObject(0)?.optJSONObject("text")?.optString("content")?.replace(' ', ' ')
+        } else {
+            null
+        }
         val image = lockup.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")
         val thumbnail = image?.optJSONObject("image")?.optJSONArray("sources")?.let(::lastHttps)
         var seconds = 0L
@@ -185,7 +243,7 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
                 }
             }
         }
-        return item(id, title, thumbnail, seconds, date)
+        return item(id, title, thumbnail, seconds, date, views)
     }
 
     // Formato anterior (`videoRenderer`), por si YouTube lo devuelve.
@@ -195,9 +253,17 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
         video.optJSONObject("thumbnail")?.optJSONArray("thumbnails")?.let(::lastHttps),
         clock(video.optJSONObject("lengthText")?.optString("simpleText").orEmpty()),
         video.optJSONObject("publishedTimeText")?.optString("simpleText"),
+        video.optJSONObject("shortViewCountText")?.optString("simpleText")?.replace(' ', ' '),
     )
 
-    private fun item(id: String, title: String, thumbnail: String?, seconds: Long, date: String?): Map<String, Any?>? {
+    private fun item(
+        id: String,
+        title: String,
+        thumbnail: String?,
+        seconds: Long,
+        date: String?,
+        views: String?,
+    ): Map<String, Any?>? {
         // Sin duración son directos o estrenos: no hay vídeo que reproducir todavía.
         if (!VIDEO_ID.matches(id) || title.isEmpty() || seconds <= 0) return null
         return mapOf(
@@ -206,6 +272,76 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
             "thumbnail" to thumbnail,
             "duration" to seconds,
             "date" to date?.takeIf { it.isNotEmpty() },
+            "views" to views?.takeIf { it.isNotEmpty() },
+        )
+    }
+
+    // Las visualizaciones cambian poco: se recuerdan para no repetir la petición al volver a una lista.
+    private val viewCache = object : LinkedHashMap<String, Long>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 3000
+    }
+    private val statsPool: ExecutorService = Executors.newFixedThreadPool(3)
+
+    /**
+     * Visualizaciones de [ids] con una petición `player` del cliente VISIONOS por cada una (la misma
+     * que resuelve el audio, ~0,1 s), de tres en tres. Las que fallan simplemente no salen.
+     */
+    private fun viewCounts(ids: List<String>): Map<String, Long> {
+        val started = System.currentTimeMillis()
+        val out = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        val pending = ArrayList<java.util.concurrent.Future<*>>()
+        for (id in ids) {
+            val known = synchronized(viewCache) { viewCache[id] }
+            if (known != null) {
+                out[id] = known
+                continue
+            }
+            pending += statsPool.submit {
+                try {
+                    val count = vision.player(id).optJSONObject("videoDetails")?.optString("viewCount")?.toLongOrNull()
+                    if (count != null) {
+                        out[id] = count
+                        synchronized(viewCache) { viewCache[id] = count }
+                    }
+                } catch (_: Exception) {
+                    // Sin dato para esta: la fila se queda sin visualizaciones.
+                }
+            }
+        }
+        for (task in pending) runCatching { task.get(12, java.util.concurrent.TimeUnit.SECONDS) }
+        Log.i(
+            LOG_TAG,
+            "asmr_views success=true asked=${ids.size} got=${out.size} durationMs=${System.currentTimeMillis() - started}",
+        )
+        return out
+    }
+
+    /** Vistas, fecha y Me gusta de un vídeo (petición `next` de la API web, en español). */
+    private fun details(id: String): Map<String, Any?> {
+        val json = browse("next", JSONObject().put("videoId", id))
+        val contents = json.optJSONObject("contents")?.optJSONObject("twoColumnWatchNextResults")
+            ?.optJSONObject("results")?.optJSONObject("results")?.optJSONArray("contents")
+        var primary: JSONObject? = null
+        if (contents != null) {
+            for (i in 0 until contents.length()) {
+                primary = contents.optJSONObject(i)?.optJSONObject("videoPrimaryInfoRenderer")
+                if (primary != null) break
+            }
+        }
+        val info = primary ?: error("sin datos del vídeo")
+        val views = info.optJSONObject("viewCount")?.optJSONObject("videoViewCountRenderer")
+            ?.optJSONObject("viewCount")?.optString("simpleText")?.replace(' ', ' ')
+        val date = info.optJSONObject("dateText")?.optString("simpleText")
+        val buttons = info.optJSONObject("videoActions")?.optJSONObject("menuRenderer")?.optJSONArray("topLevelButtons")
+        val likes = buttons?.optJSONObject(0)?.optJSONObject("segmentedLikeDislikeButtonViewModel")
+            ?.optJSONObject("likeButtonViewModel")?.optJSONObject("likeButtonViewModel")
+            ?.optJSONObject("toggleButtonViewModel")?.optJSONObject("toggleButtonViewModel")
+            ?.optJSONObject("defaultButtonViewModel")?.optJSONObject("buttonViewModel")
+            ?.optString("title")?.replace(' ', ' ')
+        return mapOf(
+            "views" to views?.takeIf { it.isNotEmpty() },
+            "date" to date?.takeIf { it.isNotEmpty() },
+            "likes" to likes?.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -247,22 +383,36 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
     /**
      * YouTube ya no ofrece mp4 con imagen y sonido juntos: el vídeo y el audio van en archivos
      * separados. `video_player` solo abre una URL, así que se arma un manifiesto DASH con los dos
-     * y se sirve desde 127.0.0.1 (ExoPlayer los junta). Sin eso, respaldo con NewPipe.
+     * y se sirve desde 127.0.0.1 (ExoPlayer los junta). Un vídeo descargado usa el mismo manifiesto
+     * apuntando a sus archivos locales (también por 127.0.0.1), y suena sin internet. Sin nada de
+     * eso, respaldo con NewPipe.
      */
     private fun stream(id: String): Map<String, Any?> {
         val started = System.currentTimeMillis()
+        val token = id + "-" + java.lang.Long.toHexString(System.nanoTime())
         try {
-            val response = vision.player(id)
-            val dash = buildDash(response)
-            val token = id + "-" + java.lang.Long.toHexString(System.nanoTime())
-            serve(token, dash.manifest)
+            val local = downloads?.manifestFor(id, "http://127.0.0.1:${localPort()}/f/$fileKey")
+            if (local != null) {
+                serve(token, local)
+                Log.i(LOG_TAG, "asmr_stream success=true mode=local durationMs=${System.currentTimeMillis() - started}")
+                return mapOf(
+                    "url" to "http://127.0.0.1:${localPort()}/$token.mpd",
+                    "height" to 0,
+                    "userAgent" to "",
+                    "dash" to true,
+                    "local" to true,
+                )
+            }
+            val pick = AsmrFormats.pick(vision.player(id), MAX_HEIGHT)
+            serve(token, AsmrFormats.manifest(pick.seconds, pick.video, pick.videoUrl, pick.audio, pick.audioUrl))
             Log.i(
                 LOG_TAG,
-                "asmr_stream success=true mode=dash height=${dash.height} durationMs=${System.currentTimeMillis() - started}",
+                "asmr_stream success=true mode=dash height=${pick.video.height} " +
+                    "durationMs=${System.currentTimeMillis() - started}",
             )
             return mapOf(
                 "url" to "http://127.0.0.1:${localPort()}/$token.mpd",
-                "height" to dash.height,
+                "height" to pick.video.height,
                 "userAgent" to vision.userAgent,
                 "dash" to true,
             )
@@ -272,81 +422,24 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
         return progressive(id)
     }
 
-    private class Dash(val manifest: String, val height: Int)
-
-    private fun buildDash(response: JSONObject): Dash {
-        val formats = response.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")
-            ?: error("sin formatos")
-        var video: JSONObject? = null
-        var audio: JSONObject? = null
-        for (i in 0 until formats.length()) {
-            val f = formats.optJSONObject(i) ?: continue
-            if (f.optString("url").isEmpty() || f.optJSONObject("initRange") == null || f.optJSONObject("indexRange") == null) continue
-            val mime = f.optString("mimeType")
-            if (mime.startsWith("video/mp4") && mime.contains("avc1")) {
-                val height = f.optInt("height")
-                if (height > MAX_HEIGHT) continue
-                val best = video
-                if (best == null || height > best.optInt("height") ||
-                    (height == best.optInt("height") && f.optInt("fps") < best.optInt("fps"))
-                ) {
-                    video = f
-                }
-            } else if (mime.startsWith("audio/mp4")) {
-                // Hay pistas de doblaje automático: se queda la original.
-                val track = f.optJSONObject("audioTrack")
-                if (track != null && !track.optBoolean("audioIsDefault", true)) continue
-                val best = audio
-                if (best == null || (f.optInt("itag") == 140 && best.optInt("itag") != 140) ||
-                    (best.optInt("itag") != 140 && f.optLong("bitrate") > best.optLong("bitrate"))
-                ) {
-                    audio = f
-                }
-            }
-        }
-        val v = video ?: error("sin vídeo avc1")
-        val a = audio ?: error("sin audio mp4")
-        val seconds = response.optJSONObject("videoDetails")?.optString("lengthSeconds")?.toLongOrNull()
-            ?: (v.optString("approxDurationMs").toLongOrNull()?.div(1000))
-            ?: error("sin duración")
-        fun range(f: JSONObject, name: String) =
-            f.getJSONObject(name).let { "${it.getString("start")}-${it.getString("end")}" }
-        fun codecs(f: JSONObject) = CODECS.find(f.optString("mimeType"))?.groupValues?.get(1) ?: ""
-        fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
-        val manifest = buildString {
-            append("""<?xml version="1.0" encoding="UTF-8"?>""")
-            append("""<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" minBufferTime="PT2S" """)
-            append("""profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" mediaPresentationDuration="PT${seconds}S"><Period>""")
-            append("""<AdaptationSet id="0" mimeType="video/mp4" startWithSAP="1" subsegmentAlignment="true">""")
-            append("""<Representation id="v" codecs="${esc(codecs(v))}" bandwidth="${v.optLong("bitrate")}" """)
-            append("""width="${v.optInt("width")}" height="${v.optInt("height")}" frameRate="${v.optInt("fps", 30)}">""")
-            append("<BaseURL>${esc(v.getString("url"))}</BaseURL>")
-            append("""<SegmentBase indexRange="${range(v, "indexRange")}"><Initialization range="${range(v, "initRange")}"/></SegmentBase>""")
-            append("</Representation></AdaptationSet>")
-            append("""<AdaptationSet id="1" mimeType="audio/mp4" startWithSAP="1" subsegmentAlignment="true">""")
-            append("""<Representation id="a" codecs="${esc(codecs(a))}" bandwidth="${a.optLong("bitrate")}" """)
-            append("""audioSamplingRate="${a.optString("audioSampleRate", "44100")}">""")
-            append("""<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/>""")
-            append("<BaseURL>${esc(a.getString("url"))}</BaseURL>")
-            append("""<SegmentBase indexRange="${range(a, "indexRange")}"><Initialization range="${range(a, "initRange")}"/></SegmentBase>""")
-            append("</Representation></AdaptationSet></Period></MPD>")
-        }
-        return Dash(manifest, v.optInt("height"))
-    }
-
-    // ---- Servidor local del manifiesto (solo 127.0.0.1, solo lectura) ----
+    // ---- Servidor local (solo 127.0.0.1, solo lectura): manifiestos y archivos descargados ----
 
     private val manifests = object : LinkedHashMap<String, String>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 8
     }
     private var server: ServerSocket? = null
 
+    // Clave al azar en la ruta de los archivos: otra app del teléfono no puede adivinarla.
+    private val fileKey = java.security.SecureRandom().let { random ->
+        ByteArray(12).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+    }
+
     private fun serve(token: String, manifest: String) {
         synchronized(manifests) { manifests[token] = manifest }
     }
 
     private fun localPort(): Int = synchronized(lock) {
-        server?.localPort ?: ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).also { socket ->
+        server?.localPort ?: ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).also { socket ->
             server = socket
             Thread({
                 while (!socket.isClosed) {
@@ -357,21 +450,91 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
         }.localPort
     }
 
-    private fun answer(client: java.net.Socket) = client.use { socket ->
-        socket.soTimeout = 5_000
-        val line = socket.getInputStream().bufferedReader().readLine().orEmpty()
-        val token = Regex("^GET /([A-Za-z0-9_-]+)\\.mpd ").find(line)?.groupValues?.get(1)
-        val body = token?.let { synchronized(manifests) { manifests[it] } }
-        val out = socket.getOutputStream()
-        if (body == null) {
+    private fun answer(client: java.net.Socket) {
+        try {
+            client.use { socket ->
+                socket.soTimeout = 10_000
+                val input = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                val line = input.readLine().orEmpty()
+                var range: String? = null
+                while (true) {
+                    val header = input.readLine() ?: break
+                    if (header.isEmpty()) break
+                    if (header.startsWith("Range:", ignoreCase = true)) range = header.substring(6).trim()
+                }
+                val out = socket.getOutputStream()
+                val file = Regex("^GET /f/$fileKey/([A-Za-z0-9_-]{11})\\.([va]) ").find(line)
+                if (file != null) {
+                    serveFile(out, file.groupValues[1], file.groupValues[2], range)
+                    return
+                }
+                val token = Regex("^GET /([A-Za-z0-9_-]+)\\.mpd ").find(line)?.groupValues?.get(1)
+                val body = token?.let { synchronized(manifests) { manifests[it] } }
+                if (body == null) {
+                    out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                } else {
+                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    out.write(
+                        ("HTTP/1.1 200 OK\r\nContent-Type: application/dash+xml\r\nContent-Length: ${bytes.size}\r\n" +
+                            "Connection: close\r\n\r\n").toByteArray(),
+                    )
+                    out.write(bytes)
+                }
+                out.flush()
+            }
+        } catch (_: java.io.IOException) {
+            // El reproductor cerró la conexión (saltó a otra parte): nada que hacer.
+        }
+    }
+
+    /** Un archivo guardado, con soporte de `Range` (ExoPlayer lo pide por tramos). */
+    private fun serveFile(out: java.io.OutputStream, id: String, kind: String, range: String?) {
+        val file = downloads?.file(id, kind)?.takeIf { it.exists() }
+        if (file == null) {
             out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
-        } else {
-            val bytes = body.toByteArray(Charsets.UTF_8)
+            out.flush()
+            return
+        }
+        val length = file.length()
+        var start = 0L
+        var end = length - 1
+        val match = range?.let { Regex("^bytes=(\\d*)-(\\d*)$").find(it) }
+        if (match != null) {
+            val from = match.groupValues[1]
+            val to = match.groupValues[2]
+            if (from.isEmpty() && to.isNotEmpty()) {
+                // «últimos N bytes»
+                start = maxOf(0L, length - to.toLong())
+            } else if (from.isNotEmpty()) {
+                start = from.toLong()
+                if (to.isNotEmpty()) end = minOf(to.toLong(), length - 1)
+            }
+        }
+        if (start > end || start >= length) {
             out.write(
-                ("HTTP/1.1 200 OK\r\nContent-Type: application/dash+xml\r\nContent-Length: ${bytes.size}\r\n" +
+                ("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$length\r\nContent-Length: 0\r\n" +
                     "Connection: close\r\n\r\n").toByteArray(),
             )
-            out.write(bytes)
+            out.flush()
+            return
+        }
+        val partial = match != null
+        val type = if (kind == "v") "video/mp4" else "audio/mp4"
+        val head = StringBuilder(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+            .append("Content-Type: $type\r\nAccept-Ranges: bytes\r\nContent-Length: ${end - start + 1}\r\n")
+        if (partial) head.append("Content-Range: bytes $start-$end/$length\r\n")
+        head.append("Connection: close\r\n\r\n")
+        out.write(head.toString().toByteArray())
+        java.io.RandomAccessFile(file, "r").use { source ->
+            source.seek(start)
+            val buffer = ByteArray(64 * 1024)
+            var left = end - start + 1
+            while (left > 0) {
+                val n = source.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                if (n < 0) break
+                out.write(buffer, 0, n)
+                left -= n
+            }
         }
         out.flush()
     }
@@ -412,12 +575,14 @@ internal class AsmrVideos(filesDir: java.io.File?) : MethodChannel.MethodCallHan
 
     override fun close() {
         executor.shutdownNow()
+        statsPool.shutdownNow()
         runCatching { server?.close() }
     }
 
     private companion object {
         const val LOG_TAG = "MysicPlayback"
         const val MAX_HEIGHT = 720
+        const val MAX_VIEW_IDS = 12
         // Los tokens de continuación de YouTube miden ~4,5 KB desde la segunda página.
         const val MAX_TOKEN = 16 * 1024
         const val VIDEOS_TAB = "EgZ2aWRlb3PyBgQKAjoA"

@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import '../../../core/settings/app_settings.dart';
 
 import '../../../core/images/disk_cached_image.dart';
+import '../../downloads/presentation/downloaded_badge.dart';
+import '../data/track_views.dart';
 import 'catalog_widgets.dart';
 
 /// Disco de vinilo con la portada como etiqueta central.
@@ -540,11 +542,16 @@ class SongRow extends StatelessWidget {
     this.playback,
     this.isCurrent,
     this.isRunning,
+    this.videoId,
   });
 
   final String title;
   final String subtitle;
   final String? url;
+
+  /// El identificador de YouTube de la canción: con él la fila muestra sus
+  /// visualizaciones junto al artista.
+  final String? videoId;
   final VoidCallback? onTap;
 
   /// Mantener pulsada la fila: abre su hoja de opciones.
@@ -596,6 +603,8 @@ class SongRow extends StatelessWidget {
                           : const SizedBox.shrink(),
                     ),
                   ),
+                // Marca de canción descargada.
+                DownloadedBadge.corner(videoId),
               ],
             ),
             const SizedBox(width: 12),
@@ -613,10 +622,9 @@ class SongRow extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  SubtitleWithViews(
+                    subtitle: subtitle,
+                    videoId: videoId,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: colors.onSurfaceVariant,
                     ),
@@ -1570,8 +1578,11 @@ class TopSongCard extends StatelessWidget {
     this.trailing,
     this.playback,
     this.isCurrent,
+    this.videoId,
   });
 
+  /// El identificador de YouTube: con él se muestran las visualizaciones.
+  final String? videoId;
   final String title;
   final String artist;
   final int? plays;
@@ -1596,7 +1607,12 @@ class TopSongCard extends StatelessWidget {
           padding: const EdgeInsets.all(14),
           child: Row(
             children: [
-              TrackArtwork(url: url, size: 92, borderRadius: 14),
+              Stack(
+                children: [
+                  TrackArtwork(url: url, size: 92, borderRadius: 14),
+                  DownloadedBadge.corner(videoId, inset: 5, size: 15),
+                ],
+              ),
               const SizedBox(width: 16),
               Expanded(
                 child: Column(
@@ -1619,10 +1635,9 @@ class TopSongCard extends StatelessWidget {
                         color: current ? colors.primary : null,
                       ),
                     ),
-                    Text(
-                      artist,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    SubtitleWithViews(
+                      subtitle: artist,
+                      videoId: videoId,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: colors.onSurfaceVariant,
                       ),
@@ -1685,8 +1700,11 @@ class RankedSongRow extends StatelessWidget {
     this.trailing,
     this.playback,
     this.isCurrent,
+    this.videoId,
   });
 
+  /// El identificador de YouTube: con él se muestran las visualizaciones.
+  final String? videoId;
   final int rank;
   final String title;
   final String artist;
@@ -1720,7 +1738,12 @@ class RankedSongRow extends StatelessWidget {
                 ),
               ),
             ),
-            TrackArtwork(url: url, size: 56, borderRadius: 8),
+            Stack(
+              children: [
+                TrackArtwork(url: url, size: 56, borderRadius: 8),
+                DownloadedBadge.corner(videoId),
+              ],
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -1735,10 +1758,9 @@ class RankedSongRow extends StatelessWidget {
                       color: current ? colors.primary : null,
                     ),
                   ),
-                  Text(
-                    artist,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  SubtitleWithViews(
+                    subtitle: artist,
+                    videoId: videoId,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: colors.onSurfaceVariant,
                     ),

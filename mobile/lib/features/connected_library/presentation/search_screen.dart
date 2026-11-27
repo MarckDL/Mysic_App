@@ -497,6 +497,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         url: track.thumbnailUrl,
         title: track.title,
         subtitle: track.artist,
+        videoId: track.id,
         onTap: _canPlay(track) ? () => _playOne(track) : null,
         onLongPress: () => _hold(track),
       ),
