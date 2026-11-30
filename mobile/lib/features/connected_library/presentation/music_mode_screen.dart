@@ -24,6 +24,7 @@ import '../application/music_mode_controller.dart';
 import '../domain/music_mode.dart';
 import '../domain/shortcut.dart';
 import 'catalog_pages.dart';
+import 'home_shelf_cards.dart';
 import 'collection_actions.dart';
 import 'home_sheets.dart';
 import 'library_screen.dart';
@@ -995,6 +996,11 @@ class _MusicPageState extends ConsumerState<_MusicPage>
     MusicTrack selected, {
     bool shuffled = false,
     List<MusicTrack>? from,
+
+    /// Con rom, pasa la lista entera a la cola en vez de una sola canción
+    /// con su radio (el estante «Mixes de canciones» y las playlists de «De tu
+    /// biblioteca» suenan seguidas).
+    bool wholeList = false,
   }) {
     final generation = widget.connection.generation!;
     if (!widget.controller.isCurrent(generation)) return;
@@ -1008,6 +1014,7 @@ class _MusicPageState extends ConsumerState<_MusicPage>
     // gusta, historial) pasa entera a la cola, con lo ya pasado detrás.
     final single =
         !shuffled &&
+        !wholeList &&
         (from != null ||
             widget.surface == MusicSurface.home ||
             widget.surface == MusicSurface.search ||
@@ -1538,16 +1545,20 @@ class _MusicPageState extends ConsumerState<_MusicPage>
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
                       child: isHome
-                          ? (_dialFrozen == null
-                                ? const SkeletonGrid()
-                                : const SizedBox.shrink())
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (_dialFrozen == null) const SkeletonGrid(),
+                                const HomeSkeleton(),
+                              ],
+                            )
                           : const SkeletonRows(),
                     )
                   else if (_loading)
                     const Center(
                       child: Padding(
                         padding: EdgeInsets.all(16),
-                        child: CircularProgressIndicator(),
+                        child: MysicLoader(size: 36),
                       ),
                     ),
                   if (_error != null)
@@ -2265,6 +2276,86 @@ class _MusicPageState extends ConsumerState<_MusicPage>
       strip = <Widget>[];
     }
 
+    // «Mixes de canciones»: filas de cuatro que se pasan de lado, con
+    // «Reproducir todo»; sin menú de tres puntos (se abre al mantener pulsado).
+    var mixRows = <Widget>[];
+    var mixTracks = <MusicTrack>[];
+    String? mixTitle;
+    void flushMix() {
+      if (mixRows.isEmpty) return;
+      final playable = mixTracks.where(_canPlayTrack).toList();
+      rows.add(
+        MixShelfHeader(
+          title: mixTitle ?? 'Mixes de canciones',
+          onPlayAll: playable.isEmpty
+              ? null
+              : () => _play(playable.first, from: playable, wholeList: true),
+        ),
+      );
+      rows.add(SongGridShelf(rows: mixRows));
+      mixRows = <Widget>[];
+      mixTracks = <MusicTrack>[];
+      mixTitle = null;
+    }
+
+    // «De tu biblioteca»: tarjetas anchas con la portada a la izquierda y sus
+    // canciones a la derecha.
+    var libraryCards = <MusicItem>[];
+    String? libraryTitle;
+    void flushLibrary() {
+      if (libraryCards.isEmpty) return;
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(0, 18, 0, 8),
+          child: Semantics(
+            header: true,
+            child: Text(
+              libraryTitle ?? 'De tu biblioteca',
+              style: Theme.of(
+                context,
+              ).textTheme.titleLarge?.copyWith(fontSize: 20),
+            ),
+          ),
+        ),
+      );
+      rows.add(
+        LibraryMixShelf(
+          entries: libraryCards,
+          preview: _libraryPreview,
+          onOpen: (entry) {
+            final cover = switch (entry) {
+              MusicPlaylist(:final thumbnailUrl) => thumbnailUrl,
+              MusicAlbum(:final thumbnailUrl) => thumbnailUrl,
+              _ => null,
+            };
+            final seed = PageSeed(title: entry.title, imageUrl: cover);
+            if (entry is MusicAlbum) {
+              openAlbum(context, entry.id, seed: seed);
+            } else {
+              context.push(
+                '/music/playlist/${Uri.encodeComponent(entry.id)}',
+                extra: seed,
+              );
+            }
+          },
+          onPlay: (tracks) {
+            final playable = tracks.where(_canPlayTrack).toList();
+            if (playable.isNotEmpty) {
+              _play(playable.first, from: playable, wholeList: true);
+            }
+          },
+          onTrack: (track, tracks) {
+            if (_canPlayTrack(track)) {
+              _play(track, from: tracks, wholeList: true);
+            }
+          },
+          onHold: _openSheet,
+        ),
+      );
+      libraryCards = <MusicItem>[];
+      libraryTitle = null;
+    }
+
     var rank = 0;
     final albumGrid =
         widget.surface == MusicSurface.songs && _surface == MusicSurface.albums;
@@ -2273,7 +2364,11 @@ class _MusicPageState extends ConsumerState<_MusicPage>
       final startsShelf =
           inShelf &&
           (index == 0 || _items[index - 1].shelfTitle != item.shelfTitle);
-      if (startsShelf || !inShelf) flushStrip();
+      if (startsShelf || !inShelf) {
+        flushStrip();
+        flushMix();
+        flushLibrary();
+      }
       if (startsShelf || item is! MusicArtist) flushArtists();
       if (item is! MusicPlaylist && !(item is MusicAlbum && albumGrid)) {
         flushCovers();
@@ -2281,7 +2376,13 @@ class _MusicPageState extends ConsumerState<_MusicPage>
       if (startsShelf && index == 0 && collage == null && shortcuts != null) {
         rows.add(shortcuts);
       }
-      if (startsShelf) {
+      // Los estantes «Mixes de canciones» y «De tu biblioteca» llevan su propia
+      // cabecera al cerrarse (la primera con «Reproducir todo»).
+      final ownHeader =
+          (item is MusicTrack && isMixShelf(item.shelfTitle)) ||
+          ((item is MusicPlaylist || item is MusicAlbum) &&
+              isLibraryShelf(item.shelfTitle));
+      if (startsShelf && !ownHeader) {
         rows.add(
           Padding(
             padding: const EdgeInsets.fromLTRB(0, 18, 0, 6),
@@ -2302,6 +2403,43 @@ class _MusicPageState extends ConsumerState<_MusicPage>
         rows.add(collage);
       }
       if (hero.contains(item)) continue;
+      if (inShelf && item is MusicTrack && isMixShelf(item.shelfTitle)) {
+        mixTitle = item.shelfTitle;
+        mixTracks.add(item);
+        mixRows.add(
+          _warm(
+            item,
+            SongRow(
+              key: ValueKey('mix:${item.id}'),
+              videoId: item.id,
+              viewsText: item.viewsText,
+              playback: player,
+              isCurrent: () => player?.current?.id == 'youtube:${item.id}',
+              isRunning: () => player?.phase == TrackAudioPhase.playing,
+              url: item.thumbnailUrl,
+              fallbackIcon: _canPlayTrack(item)
+                  ? Icons.play_circle_outline
+                  : Icons.music_note,
+              title: item.title,
+              subtitle: item.artist,
+              onTap: _canPlayTrack(item) ? () => _play(item) : null,
+              onLongPress: widget.connection.nativeCatalog
+                  ? () => _openSheet(item)
+                  : null,
+            ),
+          ),
+        );
+        continue;
+      }
+      // Playlists y álbumes de «De la comunidad» / «De tu biblioteca» van juntos,
+      // en el orden de YouTube, en el mismo carrusel de tarjetas.
+      if (inShelf &&
+          (item is MusicPlaylist || item is MusicAlbum) &&
+          isLibraryShelf(item.shelfTitle)) {
+        libraryTitle = item.shelfTitle;
+        libraryCards.add(item);
+        continue;
+      }
       if (inShelf) {
         strip.add(_shelfCard(item));
         continue;
@@ -2445,6 +2583,7 @@ class _MusicPageState extends ConsumerState<_MusicPage>
               SongRow(
                 key: ValueKey('track:$index:${item.id}'),
                 videoId: item.id,
+                viewsText: item.viewsText,
                 playback: player,
                 isCurrent: () => player?.current?.id == 'youtube:${item.id}',
                 isRunning: () => player?.phase == TrackAudioPhase.playing,
@@ -2479,6 +2618,8 @@ class _MusicPageState extends ConsumerState<_MusicPage>
     flushArtists();
     flushCovers();
     flushStrip();
+    flushMix();
+    flushLibrary();
     if (shelfRows.isNotEmpty) {
       rows.add(
         Padding(
@@ -2537,7 +2678,49 @@ class _MusicPageState extends ConsumerState<_MusicPage>
           ),
       ];
     }
-    return rows;
+    // Las demás pantallas (Biblioteca, playlists, Me gusta…) también aparecen
+    // en cascada, pero solo las primeras filas: envolver cientos de filas de
+    // una lista larga en animaciones costaría más de lo que aporta.
+    return [
+      for (final (i, row) in rows.indexed)
+        if (i < 8)
+          Reveal(
+            key: ValueKey('reveal:$i'),
+            delay: Duration(milliseconds: 50 * i),
+            child: row,
+          )
+        else
+          row,
+    ];
+  }
+
+  /// Las canciones de una playlist para la tarjeta de «De tu biblioteca». Se
+  /// guardan por conexión: reabrir el Inicio no vuelve a pedirlas, y si una
+  /// petición falla se olvida para poder reintentar.
+  static final _previews = <String, Future<List<MusicTrack>>>{};
+
+  Future<List<MusicTrack>> _libraryPreview(MusicItem item) {
+    final generation = widget.connection.generation;
+    if (generation == null) return Future.value(const <MusicTrack>[]);
+    final key = '$generation:${item.id}';
+    return _previews[key] ??= () async {
+      try {
+        if (item is MusicAlbum) {
+          final album = await widget.controller.albumDetail(item.id);
+          return album.tracks;
+        }
+        final page = await widget.controller.page(
+          generation,
+          MusicSurface.playlist,
+          playlistId: item.id,
+          quiet: true,
+        );
+        return page.items.whereType<MusicTrack>().toList();
+      } on Object {
+        _previews.remove(key);
+        rethrow;
+      }
+    }();
   }
 
   Widget _shelfCard(MusicItem item) {

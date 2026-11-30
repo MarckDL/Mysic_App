@@ -118,7 +118,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     await tester.pump(const Duration(milliseconds: 50));
     await tester.pump();
-    expect(find.text(' • 48 M visualizaciones'), findsOneWidget);
+    expect(find.text(' • 48 M'), findsOneWidget);
+    // Con un artista tan largo, el número se ve y la palabra no cabe.
+    expect(find.text(' visualizaciones'), findsNothing);
     // Sin identificador (un archivo propio) solo se pinta el texto.
     await tester.pumpWidget(
       const MaterialApp(

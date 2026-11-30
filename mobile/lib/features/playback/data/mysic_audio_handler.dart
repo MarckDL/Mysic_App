@@ -399,7 +399,7 @@ class MysicAudioHandler extends BaseAudioHandler {
         (phase == TrackAudioPhase.playing || phase == TrackAudioPhase.loading)
             ? MediaControl.pause
             : MediaControl.play,
-      if (controller.hasNext && current?.isLive != true)
+      if (controller.canSkipNext && current?.isLive != true)
         MediaControl.skipToNext,
     ];
     final compact = <int>[

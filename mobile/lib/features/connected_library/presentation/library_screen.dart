@@ -596,6 +596,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
         title: track.title,
         subtitle: track.artist,
         videoId: track.id,
+        viewsText: track.viewsText,
         onTap: _canPlay(track) ? () => _playOne(track) : null,
         onLongPress: () => _hold(track),
       );

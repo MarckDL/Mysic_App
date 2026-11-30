@@ -99,15 +99,21 @@ class TrackArtwork extends StatelessWidget {
   static ImageProvider<Object> providerFor(
     String url,
     double size,
-    double devicePixelRatio,
-  ) {
+    double devicePixelRatio, {
+    bool prefetch = false,
+  }) {
     final pixels = (size * zoomFor(url) * devicePixelRatio).round();
     return ResizeImage.resizeIfNeeded(
       null,
       pixels > 0 ? pixels : null,
-      DiskCachedImage(sizedUrl(url, pixels)),
+      DiskCachedImage(sizedUrl(url, pixels), prefetch: prefetch),
     );
   }
+
+  /// Las URL que descarga [providerFor] para una portada de [size] dp (la
+  /// clave con la que el planificador de descargas la reconoce).
+  static String downloadKey(String url, double size, double devicePixelRatio) =>
+      sizedUrl(url, (size * zoomFor(url) * devicePixelRatio).round());
 
   /// Las carátulas de Google llevan el tamaño en la URL (`=w120-h120`).
   /// Pedir el que se va a pintar evita portadas borrosas en grande y

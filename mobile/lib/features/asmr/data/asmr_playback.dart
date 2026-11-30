@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
@@ -39,6 +40,13 @@ class AsmrPlayback extends ChangeNotifier {
   bool _keepOn = false;
   TrackPlaybackController? _music;
 
+  /// La persona quiere que el vídeo suene (lo puso en marcha y no lo pausó).
+  /// Si otra app lo para un momento (un audio de WhatsApp), esto es lo que
+  /// permite reanudarlo cuando termina; si lo pausó la persona, no se reanuda.
+  bool _wantPlaying = false;
+  StreamSubscription<AudioInterruptionEvent>? _interruptions;
+  bool _listeningInterruptions = false;
+
   bool get active => videos.isNotEmpty;
   AsmrVideo? get current => active ? videos[index] : null;
   bool get playing => video?.value.isPlaying ?? false;
@@ -54,8 +62,49 @@ class AsmrPlayback extends ChangeNotifier {
   }) {
     videos = list;
     _watchMusic(music);
+    _listenInterruptions();
     unawaited(music?.pause());
     return jump(at);
+  }
+
+  /// ExoPlayer pausa el vídeo solo cuando otra app pide el audio, pero no
+  /// siempre lo reanuda cuando lo devuelve (Mysic comparte el foco de audio con
+  /// el servicio de reproducción). Al volver el foco, si el vídeo debería estar
+  /// sonando y está parado, se reanuda. No se pausa nada al empezar la
+  /// interrupción: eso ya lo hace el sistema, y pausar de más pararía el vídeo
+  /// en el momento en que él mismo toma el foco al empezar.
+  void _listenInterruptions() {
+    if (_listeningInterruptions) return;
+    _listeningInterruptions = true;
+    unawaited(
+      AudioSession.instance
+          .then((session) {
+            _interruptions = session.interruptionEventStream.listen(
+              _onInterruption,
+            );
+          })
+          .catchError((Object _) {
+            // Sin sesión de audio (pruebas) el sistema sigue haciendo lo suyo.
+            _listeningInterruptions = false;
+          }),
+    );
+  }
+
+  void _onInterruption(AudioInterruptionEvent event) {
+    if (event.begin || event.type != AudioInterruptionType.pause) return;
+    final controller = video;
+    if (!_wantPlaying ||
+        controller == null ||
+        loading ||
+        _ended ||
+        !controller.value.isInitialized ||
+        controller.value.isPlaying) {
+      return;
+    }
+    // La música no suena mientras el vídeo manda: si la persona la puso en
+    // marcha entretanto, esa decisión es más reciente.
+    if (_music?.phase == TrackAudioPhase.playing) return;
+    unawaited(controller.play());
   }
 
   void _watchMusic(TrackPlaybackController? music) {
@@ -69,6 +118,7 @@ class AsmrPlayback extends ChangeNotifier {
     if (_music?.phase == TrackAudioPhase.playing &&
         controller != null &&
         controller.value.isPlaying) {
+      _wantPlaying = false;
       unawaited(controller.pause());
     }
   }
@@ -121,6 +171,7 @@ class AsmrPlayback extends ChangeNotifier {
       video = controller;
       loading = false;
       notifyListeners();
+      _wantPlaying = true;
       unawaited(controller.play());
       debugPrint(
         'asmr_player resolveMs=$resolvedMs readyMs=${timer.elapsedMilliseconds} '
@@ -145,9 +196,11 @@ class AsmrPlayback extends ChangeNotifier {
     final controller = video;
     if (controller == null) return;
     if (controller.value.isPlaying) {
+      _wantPlaying = false;
       unawaited(controller.pause());
       return;
     }
+    _wantPlaying = true;
     if (_ended) {
       _ended = false;
       unawaited(controller.seekTo(Duration.zero));
@@ -225,6 +278,10 @@ class AsmrPlayback extends ChangeNotifier {
     loading = false;
     _ended = false;
     _wasPlaying = false;
+    _wantPlaying = false;
+    unawaited(_interruptions?.cancel());
+    _interruptions = null;
+    _listeningInterruptions = false;
     _watchMusic(null);
     notifyListeners();
     unawaited(controller?.dispose());

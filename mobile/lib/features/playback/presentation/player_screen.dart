@@ -918,7 +918,7 @@ class _TransportRow extends StatelessWidget {
             tooltip: 'Siguiente',
             style: pill(const Size(80, 64)),
             iconSize: 32,
-            onPressed: controller.hasNext
+            onPressed: controller.canSkipNext
                 ? () => unawaited(controller.next())
                 : null,
             icon: const Icon(Icons.skip_next_rounded),

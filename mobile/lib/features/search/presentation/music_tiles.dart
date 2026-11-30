@@ -543,6 +543,7 @@ class SongRow extends StatelessWidget {
     this.isCurrent,
     this.isRunning,
     this.videoId,
+    this.viewsText,
   });
 
   final String title;
@@ -552,6 +553,10 @@ class SongRow extends StatelessWidget {
   /// El identificador de YouTube de la canción: con él la fila muestra sus
   /// visualizaciones junto al artista.
   final String? videoId;
+
+  /// Las reproducciones que YouTube Music trajo con la canción («492 k
+  /// reproducciones»): se usan tal cual, sin pedirlas aparte.
+  final String? viewsText;
   final VoidCallback? onTap;
 
   /// Mantener pulsada la fila: abre su hoja de opciones.
@@ -625,6 +630,7 @@ class SongRow extends StatelessWidget {
                   SubtitleWithViews(
                     subtitle: subtitle,
                     videoId: videoId,
+                    viewsText: viewsText,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: colors.onSurfaceVariant,
                     ),

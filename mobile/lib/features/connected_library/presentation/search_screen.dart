@@ -498,6 +498,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         title: track.title,
         subtitle: track.artist,
         videoId: track.id,
+        viewsText: track.viewsText,
         onTap: _canPlay(track) ? () => _playOne(track) : null,
         onLongPress: () => _hold(track),
       ),
@@ -668,9 +669,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     inputFormatters: [LengthLimitingTextInputFormatter(120)],
                     style: theme.textTheme.bodyLarge,
                     // Sin el borde ni el relleno que el tema da a los campos: la
-                    // píldora ya es el campo.
+                    // píldora ya es el campo. `isCollapsed` NO quita el
+                    // `contentPadding` del tema (16 px a cada lado): sin
+                    // ponerlo a cero, el texto y el cursor quedaban 16 px a la
+                    // derecha de la ayuda, que se dibuja aparte, y el cursor
+                    // parpadeaba sobre la «u» de «Buscar».
                     decoration: const InputDecoration(
                       isCollapsed: true,
+                      contentPadding: EdgeInsets.zero,
                       filled: false,
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,

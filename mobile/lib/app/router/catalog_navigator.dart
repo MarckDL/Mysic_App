@@ -29,6 +29,7 @@ import '../../features/playback/application/playback_providers.dart';
 import '../../features/playback/presentation/player_screen.dart';
 import '../../features/playback/presentation/player_widgets.dart';
 import '../../features/settings/presentation/settings_screen.dart';
+import '../../features/updates/presentation/update_widgets.dart';
 import '../../features/ytm/data/liked_tracks.dart';
 import '../adaptive_theme.dart';
 
@@ -388,6 +389,8 @@ class _CatalogShell extends ConsumerWidget {
           : Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                // Aviso de versión nueva (vacío mientras no haya ninguna).
+                const UpdateBanner(),
                 // El vídeo de ASMR minimizado, sobre el mini reproductor.
                 const AsmrMiniBar(),
                 MiniPlayer(

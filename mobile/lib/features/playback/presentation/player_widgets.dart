@@ -66,7 +66,7 @@ class MiniPlayer extends StatelessWidget {
           },
           onHorizontalDragEnd: (details) {
             final speed = details.primaryVelocity ?? 0;
-            if (speed < -350 && controller.hasNext) {
+            if (speed < -350 && controller.canSkipNext) {
               unawaited(controller.next());
             } else if (speed > 350 && controller.hasPrevious) {
               unawaited(controller.previous());
@@ -208,7 +208,7 @@ class MiniPlayer extends StatelessWidget {
                     if (!current.isLive)
                       IconButton(
                         tooltip: 'Siguiente pista',
-                        onPressed: controller.hasNext
+                        onPressed: controller.canSkipNext
                             ? () => unawaited(controller.next())
                             : null,
                         icon: const Icon(Icons.skip_next_rounded),

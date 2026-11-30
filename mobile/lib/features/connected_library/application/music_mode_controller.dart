@@ -598,6 +598,13 @@ class MusicModeController extends ChangeNotifier {
         (!withAlbumName && artistId != null && albumId != null)) {
       return known;
     }
+    // Ya se sabe el álbum: se pregunta solo su nombre, sin buscar la canción.
+    if (withAlbumName && albumId != null && artistId != null) {
+      final name = await _albumName(albumId);
+      if (name != null) {
+        return (artistId: artistId, albumId: albumId, album: name);
+      }
+    }
     final lookup = _links[videoId] ??= catalog.resolveLinks(
       videoId: videoId,
       title: title,
@@ -612,12 +619,39 @@ class MusicModeController extends ChangeNotifier {
       rethrow;
     }
     final sameAlbum = albumId == null || albumId == found.albumId;
+    final resolvedAlbumId = albumId ?? found.albumId;
+    // El nombre solo vale si es del mismo álbum que ya traía la canción.
+    var name = sameAlbum ? found.album : null;
+    // Con el álbum conocido pero sin nombre (la búsqueda no dio la
+    // coincidencia exacta) se pregunta por el álbum mismo: mejor su nombre
+    // que un «Ver álbum» genérico.
+    if (name == null && resolvedAlbumId != null) {
+      name = await _albumName(resolvedAlbumId);
+    }
     return (
       artistId: artistId ?? found.artistId,
-      albumId: albumId ?? found.albumId,
-      // El nombre solo vale si es del mismo álbum que ya traía la canción.
-      album: sameAlbum ? found.album : null,
+      albumId: resolvedAlbumId,
+      album: name,
     );
+  }
+
+  final _albumNames = <String, Future<String?>>{};
+
+  Future<String?> _albumName(String albumId) {
+    final cached = _albumNames[albumId];
+    if (cached != null) return cached;
+    final lookup = albumDetail(albumId).then<String?>((detail) {
+      final title = detail.title.trim();
+      return title.isEmpty ? null : title;
+    }, onError: (Object _) => null);
+    _albumNames[albumId] = lookup;
+    // Un fallo no se recuerda: la próxima vez se vuelve a intentar.
+    unawaited(
+      lookup.then((value) {
+        if (value == null) _albumNames.remove(albumId);
+      }),
+    );
+    return lookup;
   }
 
   bool updatingActivity = false;

@@ -16,6 +16,8 @@ import '../domain/playback_source_resolver.dart';
 import '../domain/track_audio_engine.dart';
 import 'account_audio_source.dart';
 import 'audio_disk_cache.dart';
+import 'interruption_resume.dart';
+import 'other_audio_watch.dart';
 
 class JustAudioTrackEngine
     implements TrackAudioEngine, TrackAudioTuning, TrackAudioFade {
@@ -58,6 +60,8 @@ class JustAudioTrackEngine
       !_disposed && generation == _loadGeneration;
   Stopwatch? _audibleTimer;
   bool _firstProgressArmed = false;
+  final _interruption = InterruptionResume();
+  final _otherAudio = OtherAudioWatch();
   @override
   Stream<TrackAudioPhase> get states => _states.stream;
   @override
@@ -80,9 +84,29 @@ class JustAudioTrackEngine
     if (_disposed) return;
     _subscriptions.add(
       session.interruptionEventStream.listen((event) {
+        if (_disposed) return;
         if (event.begin) {
-          _emit(TrackAudioPhase.interrupted);
-          unawaited(pause());
+          // Se pausa el reproductor, pero NO por `pause()`: esa es la pausa de
+          // la persona y cancelaría la reanudación. El estado «en pausa» le
+          // llega al controlador por `playerStateStream`.
+          if (_interruption.begin(
+            event.type,
+            playing: _instance?.playing ?? false,
+          )) {
+            _cancelFade();
+            unawaited(_pauseNow());
+            // Pérdida permanente (un estado de WhatsApp, un vídeo): Android no
+            // avisa al terminar, así que se espera a que la otra app calle.
+            if (event.type == AudioInterruptionType.unknown) {
+              _otherAudio.start(
+                stillWanted: () => !_disposed && _interruption.pending,
+                onQuiet: () => unawaited(play()),
+              );
+            }
+          }
+        } else if (_interruption.end(event.type)) {
+          // Terminó el audio de la otra app: sigue por donde iba.
+          unawaited(play());
         }
       }),
     );
@@ -362,6 +386,8 @@ class JustAudioTrackEngine
   void cancelLoad() {
     _loadGeneration++;
     _firstProgressArmed = false;
+    // Elegir otra canción o detener es tomar el mando: no se reanuda sola.
+    _interruption.cancel();
     // Otra canción (o detener) no hereda un desvanecido a medias.
     _cancelFade();
   }
@@ -413,6 +439,7 @@ class JustAudioTrackEngine
   @override
   Future<void> pauseFading(Duration duration) async {
     if (_disposed || _instance == null) return;
+    _interruption.cancel();
     if (!_player.playing || duration <= Duration.zero) {
       await pause();
       return;
@@ -449,6 +476,7 @@ class JustAudioTrackEngine
 
   @override
   Future<void> play() async {
+    _interruption.cancel();
     _cancelFade();
     if (!_disposed) {
       final generation = _loadGeneration;
@@ -464,6 +492,7 @@ class JustAudioTrackEngine
   @override
   Future<void> pause() async {
     if (_disposed) return;
+    _interruption.cancel();
     _cancelFade();
     await _pauseNow();
   }
@@ -503,6 +532,7 @@ class JustAudioTrackEngine
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _otherAudio.stop();
     cancelPrefetch();
     await _sourceResolver.dispose();
     for (final subscription in _subscriptions) {

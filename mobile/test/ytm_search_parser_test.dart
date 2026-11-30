@@ -212,6 +212,59 @@ void main() {
     expect(page.items[4], containsPair('id', 'PLaaaaaaaaaa'));
   });
 
+  test('una canción con reproducciones en el subtítulo las lleva consigo', () {
+    Map<String, dynamic> row(String id, List<String> extra) => {
+      'musicResponsiveListItemRenderer': {
+        'flexColumns': [
+          _column([
+            {
+              'text': 'Canción $id',
+              'navigationEndpoint': _watch(id, 'MUSIC_VIDEO_TYPE_ATV'),
+            },
+          ]),
+          _column([
+            {
+              'text': 'Daft Punk',
+              'navigationEndpoint': _browse(_artist, 'MUSIC_PAGE_TYPE_ARTIST'),
+            },
+            for (final text in extra) ...[
+              {'text': ' • '},
+              {'text': text},
+            ],
+          ]),
+        ],
+      },
+    };
+    final page = parseYtmSearch(
+      _page([
+        {
+          'musicShelfRenderer': {
+            'title': _text('Canciones'),
+            'contents': [
+              row('aaaaaaaaaaa', ['492 k reproducciones', '3:45']),
+              row('bbbbbbbbbbb', ['1,5 M de reproducciones']),
+              row('ccccccccccc', ['26 M reproducciones']),
+              row('ddddddddddd', ['1,2 mil M reproducciones']),
+              row('eeeeeeeeeee', ['3:45']),
+              row('fffffffffff', ['Single de 2001']),
+            ],
+          },
+        },
+      ]),
+    );
+    final texts = {
+      for (final item in page.items) item['id']: item['viewsText'],
+    };
+    expect(texts['aaaaaaaaaaa'], '492 k reproducciones');
+    expect(texts['bbbbbbbbbbb'], '1,5 M de reproducciones');
+    expect(texts['ccccccccccc'], '26 M reproducciones');
+    expect(texts['ddddddddddd'], '1,2 mil M reproducciones');
+    // Sin reproducciones en el subtítulo no se inventa nada: la duración o un
+    // texto cualquiera no cuentan.
+    expect(texts['eeeeeeeeeee'], isNull);
+    expect(texts['fffffffffff'], isNull);
+  });
+
   test('las sugerencias traen consultas y elementos directos', () {
     final page = parseYtmSuggestions({
       'contents': [

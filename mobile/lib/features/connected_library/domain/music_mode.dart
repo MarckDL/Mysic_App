@@ -160,6 +160,7 @@ class MusicTrack extends MusicItem {
     this.playCount,
     this.thumbnailUrl,
     this.entryId,
+    this.viewsText,
   });
 
   factory MusicTrack.fromJson(Map<String, dynamic> data) => MusicTrack(
@@ -196,7 +197,15 @@ class MusicTrack extends MusicItem {
     thumbnailUrl: data['thumbnailUrl'] as String?,
     shelfTitle: data['shelfTitle'] as String?,
     entryId: data['entryId'] is String ? data['entryId'] as String : null,
+    viewsText: data['viewsText'] is String && (data['viewsText'] as String).isNotEmpty
+        ? data['viewsText'] as String
+        : null,
   );
+
+  /// Lo que YouTube Music escribe de sus reproducciones en el subtítulo de la
+  /// canción («492 k reproducciones»), cuando lo trae. Con él no hace falta
+  /// pedir las visualizaciones aparte.
+  final String? viewsText;
 
   /// La entrada de esta canción en la playlist de la que salió; hace falta
   /// para quitarla de ella.

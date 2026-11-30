@@ -50,6 +50,16 @@ class AsmrThumbnail extends StatelessWidget {
                 ),
                 fit: BoxFit.cover,
                 gaplessPlayback: true,
+                // Entra con un fundido en vez de aparecer de golpe.
+                frameBuilder: (context, child, frame, synchronous) =>
+                    synchronous
+                    ? child
+                    : AnimatedOpacity(
+                        opacity: frame == null ? 0 : 1,
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOut,
+                        child: child,
+                      ),
                 errorBuilder: (_, _, _) => Icon(
                   Icons.play_circle_outline_rounded,
                   size: height / 2,
@@ -67,6 +77,26 @@ class AsmrThumbnail extends StatelessWidget {
               children: [
                 ColoredBox(color: colors.surfaceContainerHigh),
                 ?picture,
+                // Un degradado abajo para que la duración se lea sobre cualquier
+                // miniatura.
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: height * .42,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: .45),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
                 if (video.durationSeconds != null)
                   Positioned(
                     right: 6,

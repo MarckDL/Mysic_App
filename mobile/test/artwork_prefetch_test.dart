@@ -7,9 +7,9 @@ void main() {
   ];
 
   test(
-    'precarga la portada que suena y cinco a cada lado, de cerca a lejos',
+    'precarga la que suena, ocho por delante y tres por detrás, de cerca a lejos',
     () {
-      final urls = ArtworkPrefetch.urlsAround(covers(20), 10);
+      final urls = ArtworkPrefetch.urlsAround(covers(30), 10);
       expect(urls, [
         'https://img/10',
         'https://img/11',
@@ -19,16 +19,16 @@ void main() {
         'https://img/13',
         'https://img/7',
         'https://img/14',
-        'https://img/6',
         'https://img/15',
-        'https://img/5',
+        'https://img/16',
+        'https://img/17',
+        'https://img/18',
       ]);
-      // Ni la sexta de cada lado.
-      expect(urls, isNot(contains('https://img/16')));
-      expect(urls, isNot(contains('https://img/4')));
+      // Se salta hacia delante: nada más allá de ocho delante ni de tres detrás.
+      expect(urls, isNot(contains('https://img/19')));
+      expect(urls, isNot(contains('https://img/6')));
     },
   );
-
   test('en los bordes de la cola solo toma lo que hay', () {
     expect(ArtworkPrefetch.urlsAround(covers(3), 0), [
       'https://img/0',

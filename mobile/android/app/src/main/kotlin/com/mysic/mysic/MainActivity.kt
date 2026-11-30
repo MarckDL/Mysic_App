@@ -85,6 +85,16 @@ class MainActivity : AudioServiceActivity() {
                 result.success(null)
             }
         }
+        // ¿Suena algo de otra app? Mysic estará en pausa cuando se pregunta.
+        MethodChannel(messenger, "com.mysic/audio_focus").setMethodCallHandler { call, result ->
+            if (call.method != "otherAudioActive") {
+                result.notImplemented()
+            } else {
+                val manager = appContext.getSystemService(android.content.Context.AUDIO_SERVICE)
+                    as android.media.AudioManager
+                result.success(manager.isMusicActive)
+            }
+        }
         // Compartir un enlace con el menú del sistema.
         MethodChannel(messenger, "com.mysic/share").setMethodCallHandler { call, result ->
             val text = call.argument<String>("text")
@@ -108,6 +118,8 @@ class MainActivity : AudioServiceActivity() {
         ).setMethodCallHandler(playbackResolver)
         // Sección ASMR: vídeos de un canal de YouTube.
         MethodChannel(messenger, "com.mysic/asmr").setMethodCallHandler(asmrVideos)
+        // Actualización desde dentro de la app: instala el APK ya descargado y comprobado.
+        MethodChannel(messenger, "com.mysic/updater").setMethodCallHandler(appUpdater)
         // Pantalla encendida mientras suena un vídeo.
         MethodChannel(messenger, "com.mysic/screen").setMethodCallHandler { call, result ->
             if (call.method != "keepOn") {
@@ -125,6 +137,7 @@ class MainActivity : AudioServiceActivity() {
     }
 
     private val asmrVideos by lazy { AsmrVideos(filesDir) }
+    private val appUpdater by lazy { AppUpdater(this) }
 
     private companion object {
         const val YTM_LOGIN = 4711
@@ -140,8 +153,11 @@ class MainActivity : AudioServiceActivity() {
         MethodChannel(messenger, "com.mysic/ytm").setMethodCallHandler(null)
         MethodChannel(messenger, "com.mysic/widget").setMethodCallHandler(null)
         MethodChannel(messenger, "com.mysic/share").setMethodCallHandler(null)
+        MethodChannel(messenger, "com.mysic/audio_focus").setMethodCallHandler(null)
         MethodChannel(messenger, "com.mysic/asmr").setMethodCallHandler(null)
         MethodChannel(messenger, "com.mysic/screen").setMethodCallHandler(null)
+        MethodChannel(messenger, "com.mysic/updater").setMethodCallHandler(null)
+        appUpdater.close()
         asmrVideos.close()
         playbackResolver.close()
         super.cleanUpFlutterEngine(flutterEngine)

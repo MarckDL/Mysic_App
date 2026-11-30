@@ -366,8 +366,13 @@ class TrackPlaybackController extends ChangeNotifier {
   /// Pistas ya oídas que se conservan atrás para poder volver a ellas.
   static const maxHistory = 200;
 
-  /// Con cuántas pistas por delante se pide más autoplay.
-  static const autoplayThreshold = 2;
+  /// Con cuántas pistas por delante se pide más autoplay. Antes eran 2: al saltar
+  /// deprisa se llegaba al final de la cola antes de que la radio contestara y el
+  /// botón «siguiente» se quedaba desactivado (medido en el teléfono: ~1,5 s sin
+  /// poder avanzar tras 60 saltos seguidos). Con 8 la petición sale con tiempo de
+  /// sobra para escuchar con normalidad y, para quien salta muy deprisa, `next()`
+  /// espera a la radio en vez de quedarse muerto.
+  static const autoplayThreshold = 8;
 
   /// Cuántas canciones de la radio se añaden por lote.
   static const autoplayBatch = 20;
@@ -1030,7 +1035,19 @@ class TrackPlaybackController extends ChangeNotifier {
     }
   }
 
+  /// Se puede pasar a la siguiente pista ya, o en cuanto la radio conteste (la
+  /// cola se está ampliando): el botón no debe apagarse mientras tanto.
+  bool get canSkipNext => hasNext || (_extending && index >= 0);
+
   Future<void> next() async {
+    // Se llegó al final de lo cargado pero la radio ya viene con más: se espera a
+    // ella en vez de ignorar el toque. Si cambió la cola mientras tanto (otra
+    // canción elegida, cola vaciada) no se hace nada.
+    if (!hasNext && _extending) {
+      final revision = _queueRevision;
+      await _extension;
+      if (!_active || revision != _queueRevision) return;
+    }
     if (hasNext) await jump(index + 1 < _queue.length ? index + 1 : 0);
   }
 

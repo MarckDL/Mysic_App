@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -24,6 +25,16 @@ String formatViews(int views) {
   return short(views / 1000000000, 'mil M');
 }
 
+/// Separa «2,7 K visualizaciones» en el número («2,7 K») y la palabra
+/// («visualizaciones»), para poder acortar la palabra y no el número.
+({String number, String word}) splitViews(String views) {
+  final match = RegExp(
+    r'^(\d[\d.,]*(?:\s?[A-Za-z]{1,3}\b){0,2})\s*(.*)$',
+  ).firstMatch(views.trim());
+  if (match == null) return (number: views, word: '');
+  return (number: match.group(1)!, word: match.group(2)!);
+}
+
 /// Las visualizaciones de las canciones y vídeos que salen en las listas. Las
 /// pide la capa nativa (la misma petición que resuelve el audio, ~0,1 s cada
 /// una), por lotes y solo de las filas que se están viendo: una lista de cien
@@ -43,6 +54,7 @@ class TrackViews {
   static const _gather = Duration(milliseconds: 150);
 
   final _known = <String, int>{};
+  final _revealed = <String>{};
   final _notifiers = <String, ValueNotifier<int?>>{};
   final _queue = <String>[];
   final _attempts = <String, int>{};
@@ -65,6 +77,10 @@ class TrackViews {
     }
     return notifier;
   }
+
+  /// Marca que [videoId] ya se enseñó con animación. Devuelve 	rue la primera
+  /// vez: una fila que se vuelve a construir al desplazar no repite la entrada.
+  bool firstReveal(String videoId) => _revealed.add(videoId);
 
   /// La fila ya no está a la vista: si no se había pedido todavía, no se pide.
   void release(String videoId) => _queue.remove(videoId);
@@ -112,6 +128,7 @@ class TrackViews {
   @visibleForTesting
   void reset() {
     _known.clear();
+    _revealed.clear();
     _notifiers.clear();
     _queue.clear();
     _attempts.clear();
@@ -122,13 +139,21 @@ class TrackViews {
 }
 
 /// El renglón de abajo de una fila de canción: el artista (o lo que sea) y, a
-/// su derecha, las visualizaciones cuando llegan. El texto largo se acorta
-/// primero: las visualizaciones siempre se ven enteras.
+/// su derecha, las visualizaciones. El texto largo se acorta primero: las
+/// visualizaciones siempre se ven enteras.
+///
+/// Si YouTube Music ya escribió las reproducciones en el subtítulo de la
+/// canción ([viewsText]) se usan tal cual y no se pide nada. Si no, se piden
+/// aparte (ver [TrackViews]) y llegan después de pintar la fila.
+///
+/// Aparecen deslizándose de izquierda a derecha desde el nombre del artista,
+/// la primera vez que se enseñan.
 class SubtitleWithViews extends StatefulWidget {
   const SubtitleWithViews({
     super.key,
     required this.subtitle,
     required this.videoId,
+    this.viewsText,
     this.style,
   });
 
@@ -136,6 +161,10 @@ class SubtitleWithViews extends StatefulWidget {
 
   /// El identificador de YouTube de la canción; sin él solo se pinta el texto.
   final String? videoId;
+
+  /// Las reproducciones tal como las escribe YouTube Music («492 k
+  /// reproducciones»), si vinieron con la canción.
+  final String? viewsText;
   final TextStyle? style;
 
   @override
@@ -154,7 +183,8 @@ class _SubtitleWithViewsState extends State<SubtitleWithViews> {
   @override
   void didUpdateWidget(SubtitleWithViews oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.videoId != widget.videoId) {
+    if (oldWidget.videoId != widget.videoId ||
+        oldWidget.viewsText != widget.viewsText) {
       _unwatch(oldWidget.videoId);
       _watch();
     }
@@ -162,7 +192,11 @@ class _SubtitleWithViewsState extends State<SubtitleWithViews> {
 
   void _watch() {
     final id = widget.videoId;
-    _views = id == null || id.isEmpty ? null : TrackViews.instance.of(id);
+    final has = id != null && id.isNotEmpty;
+    // Con el dato de YouTube a mano no se hace ninguna petición.
+    _views = !has || widget.viewsText != null
+        ? null
+        : TrackViews.instance.of(id);
   }
 
   void _unwatch(String? id) {
@@ -175,6 +209,66 @@ class _SubtitleWithViewsState extends State<SubtitleWithViews> {
     super.dispose();
   }
 
+  Widget _row(Text subtitle, String views) {
+    final id = widget.videoId;
+    final animate = id != null && TrackViews.instance.firstReveal(id);
+    // Sin artista (algunas canciones de playlist no lo traen) no hay nada a la
+    // izquierda: las visualizaciones van solas, sin un punto delante.
+    final alone = widget.subtitle.trim().isEmpty;
+    final parts = splitViews(views);
+    final style = DefaultTextStyle.of(context).style.merge(widget.style);
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    double measure(String text) =>
+        (TextPainter(
+          text: TextSpan(text: text, style: style),
+          maxLines: 1,
+          textScaler: scaler,
+          textDirection: direction,
+        )..layout()).width;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final lead = alone ? '' : ' • ';
+        final number = '$lead${parts.number}';
+        final word = parts.word.isEmpty ? '' : ' ${parts.word}';
+        final subtitleWidth = alone ? 0.0 : measure(widget.subtitle);
+        final numberWidth = measure(number);
+        final wordWidth = word.isEmpty ? 0.0 : measure(word);
+        final room = box.maxWidth;
+        // Primero el artista y el álbum; luego los números (siempre se ven) y,
+        // si queda sitio, la palabra «visualizaciones»; si no, «…».
+        final subtitleBox = math.min(
+          subtitleWidth + 1,
+          math.max(0.0, room - numberWidth),
+        );
+        final wordBox = math.max(0.0, room - subtitleBox - numberWidth);
+        return Row(
+          children: [
+            if (!alone) SizedBox(width: subtitleBox, child: subtitle),
+            RevealFromLeft(
+              animate: animate,
+              child: Text(number, maxLines: 1, softWrap: false, style: style),
+            ),
+            if (word.isNotEmpty && wordBox >= 8)
+              RevealFromLeft(
+                animate: animate,
+                child: SizedBox(
+                  width: math.min(wordBox, wordWidth + 1),
+                  child: Text(
+                    word,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: style,
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final subtitle = Text(
@@ -183,18 +277,83 @@ class _SubtitleWithViewsState extends State<SubtitleWithViews> {
       overflow: TextOverflow.ellipsis,
       style: widget.style,
     );
+    final text = widget.viewsText;
+    if (text != null) return _row(subtitle, text);
     final views = _views;
     if (views == null) return subtitle;
     return ValueListenableBuilder<int?>(
       valueListenable: views,
-      builder: (context, count, _) => count == null
-          ? subtitle
-          : Row(
-              children: [
-                Flexible(child: subtitle),
-                Text(' • ${formatViews(count)}', style: widget.style),
-              ],
+      builder: (context, count, _) =>
+          count == null ? subtitle : _row(subtitle, formatViews(count)),
+    );
+  }
+}
+
+/// Descubre [child] de izquierda a derecha, como si saliera de detrás de lo
+/// que tiene a su izquierda, con un pequeño desplazamiento y un fundido. Con
+/// `animate: false` aparece ya entero.
+class RevealFromLeft extends StatefulWidget {
+  const RevealFromLeft({
+    super.key,
+    required this.child,
+    this.animate = true,
+    this.duration = const Duration(milliseconds: 480),
+  });
+
+  final Widget child;
+  final bool animate;
+  final Duration duration;
+
+  @override
+  State<RevealFromLeft> createState() => _RevealFromLeftState();
+}
+
+class _RevealFromLeftState extends State<RevealFromLeft>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: widget.duration,
+    value: widget.animate ? 0 : 1,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animate) unawaited(_controller.forward());
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Con las animaciones desactivadas en el sistema aparece ya entero.
+    if (!widget.animate || MediaQuery.disableAnimationsOf(context)) {
+      return widget.child;
+    }
+    return AnimatedBuilder(
+      animation: _controller,
+      child: widget.child,
+      builder: (context, child) {
+        final t = Curves.easeOutCubic.transform(_controller.value);
+        if (t >= 1) return child!;
+        return ClipRect(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            widthFactor: t,
+            child: Opacity(
+              opacity: t,
+              child: Transform.translate(
+                offset: Offset(-14 * (1 - t), 0),
+                child: child,
+              ),
             ),
+          ),
+        );
+      },
     );
   }
 }

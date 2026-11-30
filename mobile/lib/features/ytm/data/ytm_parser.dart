@@ -296,6 +296,9 @@ _Json? _card(_Json value, String surface) {
         : parts.first;
   }
   final entryId = _str(_obj(value['playlistItemData'])['playlistSetVideoId']);
+  final viewsText = detailRuns
+      .map((r) => _str(r['text']).trim())
+      .firstWhere(_viewsText.hasMatch, orElse: () => '');
   final albumName = albumRun == null ? '' : _str(albumRun['text']);
   return {
     'kind': 'track',
@@ -315,6 +318,7 @@ _Json? _card(_Json value, String surface) {
         : durationText.split(':').fold<int>(0, (n, s) => n * 60 + int.parse(s)),
     'playback': 'native',
     if (entryId.isNotEmpty) 'entryId': entryId,
+    if (viewsText.isNotEmpty) 'viewsText': viewsText,
     // Vídeo musical o subida de un usuario, no la pista de estudio: la
     // búsqueda los separa en su propio estante.
     if (_isSearch(surface) &&
@@ -323,6 +327,13 @@ _Json? _card(_Json value, String surface) {
       'video': true,
   };
 }
+
+/// «492 k reproducciones», «1,5 M de reproducciones», «26 M views»: lo que YouTube
+/// Music escribe en el subtítulo de una canción cuando conoce sus reproducciones.
+final _viewsText = RegExp(
+  r'^\d[\d.,\s]*(?:[A-Za-z]{1,3}\s*){0,2}(?:de\s+)?(?:reproducciones|visualizaciones|views|plays)$',
+  caseSensitive: false,
+);
 
 /// Superficies con las que se leen las filas de la búsqueda: la general, cuya
 /// segunda línea empieza por el tipo ("Canción • Artista • 3:45"), y la

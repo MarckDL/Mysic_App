@@ -7,6 +7,7 @@ import '../../connected_library/presentation/catalog_pages.dart'
     show FloatingBack;
 import '../data/asmr_client.dart';
 import '../data/asmr_downloads.dart';
+import '../../connected_library/presentation/home_shelf_cards.dart' show MysicLoader;
 import 'asmr_sheet.dart';
 import 'asmr_shelf.dart' show AsmrShelf, openAsmrVideo;
 import 'asmr_thumbnail.dart';
@@ -96,7 +97,7 @@ class _AsmrScreenState extends State<AsmrScreen> {
                             ),
                           ],
                         )
-                      : const CircularProgressIndicator(),
+                      : const MysicLoader(size: 56),
                 );
               }
               final width = MediaQuery.sizeOf(context).width;

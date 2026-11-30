@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mysic/app/mysic_theme.dart';
 import 'package:mysic/features/connected_library/application/music_mode_controller.dart';
 import 'package:mysic/features/connected_library/data/music_mode_client.dart';
 import 'package:mysic/features/connected_library/domain/music_mode.dart';
@@ -142,6 +143,47 @@ Future<void> _type(WidgetTester tester, String text) async {
 void main() {
   setUpAll(() => NowPlayingBars.animationsEnabled = false);
 
+  // Con el tema REAL de Mysic: el de Flutter por defecto no tiene `contentPadding`
+  // y por eso el fallo no se veía en las pruebas. El tema da 16 px a cada lado a
+  // todos los campos y `isCollapsed` no los quita: el cursor caía sobre la «u» de
+  // «Buscar» en vez de al principio.
+  testWidgets('el cursor del buscador empieza donde empieza la ayuda', (
+    tester,
+  ) async {
+    final client = _Search();
+    final controller = MusicModeController(client, () => true, () async {});
+    addTearDown(controller.dispose);
+    for (final theme in [mysicLightTheme(), mysicDarkTheme()]) {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: theme,
+            home: MusicModeHost(
+              controller: controller,
+              child: const MusicModeSurface(surface: MusicSurface.search),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // La ayuda que rota es el único texto dentro del campo, el que no es el de
+      // la cabecera.
+      final field = find.byType(EditableText);
+      expect(field, findsOneWidget);
+      final hint = find.descendant(
+        of: find.ancestor(of: field, matching: find.byType(Stack)).first,
+        matching: find.byType(Text),
+      );
+      expect(hint, findsWidgets);
+      final textLeft = tester.getTopLeft(field).dx;
+      final hintLeft = tester.getTopLeft(hint.first).dx;
+      expect(
+        textLeft,
+        closeTo(hintLeft, 0.5),
+        reason: 'el texto (y el cursor) debe empezar donde empieza la ayuda',
+      );
+    }
+  });
   testWidgets('con el campo vacío salen la cabecera común y los géneros', (
     tester,
   ) async {

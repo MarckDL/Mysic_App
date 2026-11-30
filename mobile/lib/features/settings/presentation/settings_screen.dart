@@ -9,6 +9,7 @@ import '../../../core/settings/app_settings.dart';
 import '../../downloads/data/download_store.dart';
 import '../../lyrics/data/lyrics_repository.dart';
 import '../../playback/data/audio_disk_cache.dart';
+import '../../updates/presentation/update_widgets.dart';
 
 /// Ajustes de la app, agrupados como en Limusic (estilo Apple Music): título
 /// de grupo en mayúsculas, tarjeta con filas y una nota de ayuda al pie.
@@ -162,6 +163,14 @@ class SettingsScreen extends ConsumerWidget {
                   onChanged: ref.read(headProxyProvider.notifier).set,
                 ),
               ],
+            ),
+            const SettingGroup(
+              title: 'Acerca de',
+              footer:
+                  'Las versiones nuevas se descargan de GitHub y se comprueban '
+                  'antes de instalarse. Actualizar es siempre opcional: Mysic '
+                  'sigue funcionando igual si prefieres no hacerlo.',
+              children: [InstalledVersionTile(), CheckUpdatesTile()],
             ),
           ],
         ),

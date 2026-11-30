@@ -114,6 +114,95 @@ void main() {
     },
   );
 
+  test('la radio se pide con 8 por delante, no al quedar solo 2', () async {
+    batches = [
+      RadioBatch([for (var i = 13; i < 20; i++) _t(i)], null),
+    ];
+    await controller.playQueue([for (var i = 1; i <= 12; i++) _t(i)]);
+    await settle();
+    // 11 por delante: aún no hace falta.
+    expect(seeds, isEmpty);
+    await controller.jump(2); // 9 por delante
+    await settle();
+    expect(seeds, isEmpty);
+    await controller.jump(3); // 8 por delante: ya se pide
+    await settle();
+    expect(seeds, hasLength(1));
+    expect(
+      controller.queue.length,
+      12 + 7,
+      reason: 'la radio añadió sus 7 canciones al final',
+    );
+  });
+
+  test(
+    'saltando deprisa «siguiente» espera a la radio en vez de quedarse muerto',
+    () async {
+      batches = [
+        RadioBatch([_t(4), _t(5)], null),
+      ];
+      gate = Completer<void>();
+      await controller.playQueue([_t(1), _t(2), _t(3)]);
+      await settle();
+      expect(
+        seeds,
+        hasLength(1),
+        reason: 'la radio ya está pedida y esperando',
+      );
+      await controller.jump(2); // la última de las cargadas
+      expect(controller.hasNext, isFalse);
+      // La cola se está ampliando: el botón no se apaga y el toque no se pierde.
+      expect(controller.canSkipNext, isTrue);
+      final skipped = controller.next();
+      await settle();
+      expect(controller.current!.title, 'T3', reason: 'aún esperando');
+      gate!.complete();
+      await skipped;
+      expect(controller.current!.title, 'T4');
+    },
+  );
+
+  test('sin nada más que dar «siguiente» se apaga de verdad', () async {
+    // La radio contesta vacío y sin cursor: no queda nada por añadir.
+    await controller.playQueue([_t(1), _t(2)]);
+    await settle();
+    await controller.jump(1);
+    await settle();
+    expect(controller.hasNext, isFalse);
+    expect(controller.canSkipNext, isFalse);
+    await controller.next();
+    expect(
+      controller.current!.title,
+      'T2',
+      reason: 'no avanza a ninguna parte',
+    );
+  });
+
+  test(
+    'si se elige otra canción mientras la radio contesta, el salto se descarta',
+    () async {
+      batches = [
+        RadioBatch([_t(4)], null),
+      ];
+      gate = Completer<void>();
+      await controller.playQueue([_t(1), _t(2), _t(3)]);
+      await settle();
+      await controller.jump(2);
+      final skipped = controller.next();
+      await settle();
+      // Se reemplaza la cola entera antes de que la radio conteste.
+      final oldGate = gate!;
+      gate = null;
+      await controller.playQueue([_t(20), _t(21), _t(22)]);
+      await settle();
+      final before = controller.current!.title;
+      // La respuesta tardía de la radio de la cola anterior llega ahora.
+      oldGate.complete();
+      await skipped;
+      expect(controller.current!.title, before);
+    },
+  );
+
   test(
     'con autoplay apagado no pide nada y al apagarlo se quita lo propuesto',
     () async {
