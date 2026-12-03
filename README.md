@@ -1,5 +1,7 @@
 # Mysic
 
+[![Descargar Mysic App](https://img.shields.io/badge/Descargar_Mysic_App-Android_(APK)-2ea44f?style=for-the-badge&logo=android&logoColor=white)](https://github.com/jesustheprograme/Mysic/releases/download/android-v4176/Mysic-android-4176.apk)
+
 > **Vigente (22 nov 2026): la app móvil ya no usa Firebase, Render ni PostgreSQL.** La identidad es la sesión de YouTube Music y todo va directo desde el teléfono. Lo que dice el resto de este README sobre Google Sign-In, Firebase, Express y PostgreSQL describe el diseño original. Arquitectura actual: [docs/21-arquitectura-movil-ytm.md](docs/21-arquitectura-movil-ytm.md).
 
 
