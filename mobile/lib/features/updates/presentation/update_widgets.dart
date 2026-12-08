@@ -40,10 +40,10 @@ class _UpdateProgressBar extends StatelessWidget {
   );
 }
 
-/// Aviso discreto de versión nueva, sobre el mini reproductor. No bloquea
-/// nada: «Actualizar» la instala y «Ahora no» lo esconde. También hace la
-/// comprobación silenciosa al abrir la app y al volver a ella (el controlador
-/// la limita a una cada 6 horas).
+/// Hace la comprobación silenciosa al abrir la app y al volver a ella (el
+/// controlador la limita a una cada 6 horas) y, cuando hay versión nueva, la
+/// ofrece en un modal centrado: «Actualizar» la instala y la X lo cierra (la
+/// versión sigue disponible en Ajustes). En el árbol no ocupa sitio.
 class UpdateBanner extends ConsumerStatefulWidget {
   const UpdateBanner({super.key});
 
@@ -53,11 +53,41 @@ class UpdateBanner extends ConsumerStatefulWidget {
 
 class _UpdateBannerState extends ConsumerState<UpdateBanner>
     with WidgetsBindingObserver {
+  /// Global: el aviso se desmonta y se vuelve a montar (al abrir el teclado
+  /// desaparece la barra inferior) y no debe abrir un segundo modal.
+  static bool _dialogOpen = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+    ref.listenManual<bool>(
+      updateControllerProvider.select((state) => state.showsBanner),
+      (_, shows) {
+        if (shows) _openDialog();
+      },
+      fireImmediately: true,
+    );
+  }
+
+  void _openDialog() {
+    if (_dialogOpen) return;
+    _dialogOpen = true;
+    // Tras el fotograma: no se puede abrir una ruta mientras se construye.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        _dialogOpen = false;
+        return;
+      }
+      unawaited(
+        showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => const _UpdateDialog(),
+        ).whenComplete(() => _dialogOpen = false),
+      );
+    });
   }
 
   @override
@@ -82,81 +112,105 @@ class _UpdateBannerState extends ConsumerState<UpdateBanner>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
+/// El modal de versión nueva, en el centro de la pantalla. Sigue el estado del
+/// actualizador (descarga, comprobación, fallo) y se cierra solo cuando ya no
+/// hay nada que ofrecer. La X, o el botón Atrás, lo descartan: no vuelve a
+/// salir para esta versión en esta sesión, pero Ajustes la sigue ofreciendo.
+class _UpdateDialog extends ConsumerWidget {
+  const _UpdateDialog();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(updateControllerProvider);
-    final update = state.update;
-    if (update == null || !state.showsBanner) return const SizedBox.shrink();
-    final theme = Theme.of(context);
     final controller = ref.read(updateControllerProvider.notifier);
+    ref.listen<bool>(
+      updateControllerProvider.select((state) => state.showsBanner),
+      (_, shows) {
+        if (!shows && Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      },
+    );
+    final update = state.update;
+    final theme = Theme.of(context);
     final failed = state.phase == UpdatePhase.installFailed;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-      child: Material(
-        color: theme.colorScheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(16),
-        clipBehavior: Clip.antiAlias,
+    return PopScope(
+      // Atrás cuenta como la X. (Si el modal se cierra porque ya no hay nada
+      // que ofrecer, el aviso ya no se ve y descartarlo no cambia nada.)
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop && ref.read(updateControllerProvider).showsBanner) {
+          controller.dismiss();
+        }
+      },
+      child: Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 28),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 8, 8),
+          padding: const EdgeInsets.fromLTRB(24, 12, 12, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Icon(
-                    failed ? Icons.error_outline : Icons.system_update_alt,
-                    size: 20,
-                    color: failed
-                        ? theme.colorScheme.error
-                        : theme.colorScheme.primary,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          failed
-                              ? 'No se pudo actualizar'
-                              : 'Mysic ${update.label} disponible',
-                          style: theme.textTheme.titleSmall,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        if (failed || state.busy)
-                          Text(
-                            failed ? state.error ?? '' : _progressText(state),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
+              Align(
+                alignment: Alignment.centerRight,
+                child: IconButton(
+                  tooltip: 'Cerrar',
+                  icon: const Icon(Icons.close),
+                  onPressed: controller.dismiss,
+                ),
               ),
-              if (state.busy)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 10, 6, 4),
-                  child: _UpdateProgressBar(state: state),
-                )
-              else
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    TextButton(
-                      onPressed: controller.dismiss,
-                      child: const Text('Ahora no'),
+                    Icon(
+                      failed ? Icons.error_outline : Icons.system_update_alt,
+                      size: 48,
+                      color: failed
+                          ? theme.colorScheme.error
+                          : theme.colorScheme.primary,
                     ),
-                    const SizedBox(width: 4),
-                    FilledButton.tonal(
-                      onPressed: controller.install,
-                      child: Text(failed ? 'Reintentar' : 'Actualizar'),
+                    const SizedBox(height: 16),
+                    Text(
+                      failed
+                          ? 'No se pudo actualizar'
+                          : 'Nueva versión disponible',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.titleLarge,
                     ),
+                    const SizedBox(height: 8),
+                    Text(
+                      failed
+                          ? state.error ?? ''
+                          : state.busy
+                          ? _progressText(state)
+                          : 'Mysic ${update?.label ?? ''} ya está lista para '
+                                'instalar.',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    if (state.busy)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 18),
+                        child: _UpdateProgressBar(state: state),
+                      )
+                    else
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: controller.install,
+                          child: Text(failed ? 'Reintentar' : 'Actualizar'),
+                        ),
+                      ),
                   ],
                 ),
+              ),
             ],
           ),
         ),

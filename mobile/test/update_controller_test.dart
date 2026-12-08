@@ -278,26 +278,53 @@ void main() {
     await tester.pump();
     expect(find.text('ACERCA DE'), findsOneWidget);
     expect(find.text('0.11.2 (código 4029)'), findsOneWidget);
-    expect(find.text('Ahora no'), findsNothing);
+    expect(find.byType(Dialog), findsNothing);
 
     await tester.tap(find.text('Buscar actualizaciones'));
     await tester.pump();
     await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('La versión 0.12.0 está disponible'), findsOneWidget);
-    expect(find.text('Mysic 0.12.0 disponible'), findsOneWidget);
+    // El modal, en el centro, con «Actualizar» y la X para cerrarlo.
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(find.text('Nueva versión disponible'), findsOneWidget);
+    expect(
+      find.text('Mysic 0.12.0 ya está lista para instalar.'),
+      findsOneWidget,
+    );
     expect(find.text('Actualizar'), findsNWidgets(2));
 
-    await tester.tap(find.text('Ahora no'));
-    await tester.pump();
-    expect(find.text('Mysic 0.12.0 disponible'), findsNothing);
+    await tester.tap(find.byTooltip('Cerrar'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
     expect(find.text('Actualizar'), findsOneWidget);
 
+    // Desde Ajustes: el fallo vuelve a abrir el modal con «Reintentar».
     backend.fileSha = _hexB;
     await tester.tap(find.text('Actualizar'));
     await tester.pump();
     await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.textContaining('No se pudo actualizar: '), findsOneWidget);
+    expect(find.byType(Dialog), findsOneWidget);
     expect(find.text('Reintentar'), findsNWidgets(2));
     expect(backend.installedPaths, isEmpty);
+
+    // Atrás también lo cierra.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+  });
+
+  test('la X durante la descarga solo esconde el modal', () async {
+    backend.releases = [_release(4160)];
+    await controller().checkNow();
+    final installing = controller().install();
+    expect(state().busy, isTrue);
+    controller().dismiss();
+    expect(state().busy, isTrue);
+    expect(state().showsBanner, isFalse);
+    await installing;
+    expect(backend.installedPaths, isNotEmpty);
   });
 }

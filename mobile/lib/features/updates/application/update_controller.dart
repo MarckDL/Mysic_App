@@ -101,9 +101,8 @@ final updateClockProvider = Provider<DateTime Function()>(
   (ref) => DateTime.now,
 );
 
-final updateControllerProvider = NotifierProvider<UpdateController, UpdateState>(
-  UpdateController.new,
-);
+final updateControllerProvider =
+    NotifierProvider<UpdateController, UpdateState>(UpdateController.new);
 
 /// Busca versiones nuevas de Mysic en GitHub y las instala cuando el usuario
 /// lo pide. Las actualizaciones son siempre opcionales: nada se descarga ni se
@@ -219,9 +218,20 @@ class UpdateController extends Notifier<UpdateState> {
     }
   }
 
-  /// «Ahora no»: esconde el aviso. La versión sigue disponible en Ajustes.
+  /// La X del modal: lo esconde. La versión sigue disponible en Ajustes. Si ya
+  /// se está descargando, la descarga sigue (el usuario eligió actualizar) y
+  /// el instalador del sistema aparecerá al terminar; solo se oculta el modal.
   void dismiss() {
-    if (state.busy || state.update == null) return;
+    if (state.update == null) return;
+    if (state.busy) {
+      state = state._with(
+        phase: state.phase,
+        update: state.update,
+        progress: state.progress,
+        dismissed: true,
+      );
+      return;
+    }
     state = state._with(
       phase: UpdatePhase.available,
       update: state.update,
