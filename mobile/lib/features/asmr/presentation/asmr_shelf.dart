@@ -11,7 +11,7 @@ import '../../playback/application/track_playback_controller.dart';
 import '../data/asmr_client.dart';
 import '../data/asmr_downloads.dart';
 import '../data/asmr_playback.dart';
-import '../../search/presentation/music_tiles.dart' show Reveal, Skeleton;
+import '../../search/presentation/music_tiles.dart' show PressScale, Skeleton;
 import 'asmr_sheet.dart';
 import 'asmr_thumbnail.dart';
 
@@ -66,7 +66,10 @@ class _AsmrShelfState extends State<AsmrShelf> {
   static double _cardWidth(double maxWidth) =>
       (maxWidth * .62).clamp(180.0, 260.0);
 
-  static double _height(double width) => width * 9 / 16 + 70;
+  /// Miniatura 16:9 y debajo título (dos líneas) y vistas, que crecen con el
+  /// tamaño de letra como en los demás carruseles del Inicio.
+  static double _height(BuildContext context, double width) =>
+      width * 9 / 16 + 6 + MediaQuery.textScalerOf(context).scale(58);
 
   @override
   Widget build(BuildContext context) => FutureBuilder<AsmrChannel>(
@@ -100,7 +103,7 @@ class _AsmrShelfState extends State<AsmrShelf> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(0, 18, 0, 8),
+            padding: const EdgeInsets.fromLTRB(0, 18, 0, 6),
             child: Row(
               children: [
                 Expanded(
@@ -114,31 +117,47 @@ class _AsmrShelfState extends State<AsmrShelf> {
                     ),
                   ),
                 ),
-                OutlinedButton(
+                // Como el «Reproducir todo» de las demás cabeceras del Inicio.
+                TextButton(
                   onPressed: () => context.push('/asmr'),
-                  style: OutlinedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
+                  style: TextButton.styleFrom(
                     foregroundColor: theme.colorScheme.onSurface,
-                    side: BorderSide(color: theme.colorScheme.outlineVariant),
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
                   ),
                   child: const Text('Ver todo'),
                 ),
               ],
             ),
           ),
+          // El mismo carrusel que «Vuelve a escuchar» y los demás estantes:
+          // desplazamiento libre (sin ajuste por páginas), las tarjetas pasan
+          // por debajo del margen y solo existen las que se ven. Sin animación
+          // propia por tarjeta: el bloque entero aparece con la cascada del
+          // Inicio, como los demás.
           LayoutBuilder(
             builder: (context, box) {
               final width = _cardWidth(box.maxWidth);
               return SizedBox(
-                height: _height(width),
-                // Se desliza de tarjeta en tarjeta, con ajuste, como los
-                // demás estantes del Inicio.
-                child: _AsmrCarousel(
-                  channel: channel,
-                  videos: videos,
-                  width: width,
-                  fraction: (width + 10) / box.maxWidth,
+                height: _height(context, width),
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  clipBehavior: Clip.none,
+                  itemCount: videos.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 12),
+                  itemBuilder: (context, i) => AsmrVideoCard(
+                    key: ValueKey('asmr:${videos[i].id}'),
+                    video: videos[i],
+                    width: width,
+                    onTap: () => openAsmrVideo(context, channel.videos, i),
+                    // Mantener pulsado: el menú de acciones del vídeo.
+                    onLongPress: () => unawaited(
+                      showAsmrVideoSheet(
+                        context,
+                        video: videos[i],
+                        channelName: channel.name,
+                        onPlay: () => openAsmrVideo(context, channel.videos, i),
+                      ),
+                    ),
+                  ),
                 ),
               );
             },
@@ -149,81 +168,6 @@ class _AsmrShelfState extends State<AsmrShelf> {
   );
 }
 
-/// Las tarjetas del Inicio en un `PageView` con ajuste. Tiene su propio estado
-/// para conservar el controlador (y la posición) entre reconstrucciones.
-class _AsmrCarousel extends StatefulWidget {
-  const _AsmrCarousel({
-    required this.channel,
-    required this.videos,
-    required this.width,
-    required this.fraction,
-  });
-
-  final AsmrChannel channel;
-  final List<AsmrVideo> videos;
-  final double width;
-  final double fraction;
-
-  @override
-  State<_AsmrCarousel> createState() => _AsmrCarouselState();
-}
-
-class _AsmrCarouselState extends State<_AsmrCarousel> {
-  late PageController _pages = PageController(
-    viewportFraction: widget.fraction,
-  );
-
-  @override
-  void didUpdateWidget(_AsmrCarousel oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // Al girar la pantalla cambia el ancho de la tarjeta y con él la fracción.
-    if ((oldWidget.fraction - widget.fraction).abs() > .001) {
-      _pages.dispose();
-      _pages = PageController(viewportFraction: widget.fraction);
-    }
-  }
-
-  @override
-  void dispose() {
-    _pages.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final channel = widget.channel, videos = widget.videos;
-    return PageView.builder(
-      controller: _pages,
-      padEnds: false,
-      clipBehavior: Clip.none,
-      itemCount: videos.length,
-      itemBuilder: (context, i) {
-        final card = Padding(
-          padding: const EdgeInsets.only(right: 10),
-          child: AsmrVideoCard(
-            key: ValueKey('asmr:${videos[i].id}'),
-            video: videos[i],
-            width: widget.width,
-            onTap: () => openAsmrVideo(context, channel.videos, i),
-            // Mantener pulsado: el menú de acciones del vídeo.
-            onLongPress: () => unawaited(
-              showAsmrVideoSheet(
-                context,
-                video: videos[i],
-                channelName: channel.name,
-                onPlay: () => openAsmrVideo(context, channel.videos, i),
-              ),
-            ),
-          ),
-        );
-        // Las primeras tarjetas entran una tras otra.
-        return i < 3
-            ? Reveal(delay: Duration(milliseconds: 90 * i), child: card)
-            : card;
-      },
-    );
-  }
-}
 /// El esqueleto del bloque mientras llegan los vídeos: la cabecera y tres
 /// tarjetas con la forma de las reales.
 class _ShelfSkeleton extends StatelessWidget {
@@ -241,7 +185,7 @@ class _ShelfSkeleton extends StatelessWidget {
             Skeleton.block(context, width: 190, height: 20, radius: 6),
             const SizedBox(height: 14),
             SizedBox(
-              height: _AsmrShelfState._height(width),
+              height: _AsmrShelfState._height(context, width),
               child: ListView(
                 scrollDirection: Axis.horizontal,
                 physics: const NeverScrollableScrollPhysics(),
@@ -285,6 +229,7 @@ class _ShelfSkeleton extends StatelessWidget {
     },
   );
 }
+
 /// Abre el reproductor en el vídeo [index] de [videos] (la cadena que sigue).
 void openAsmrVideo(BuildContext context, List<AsmrVideo> videos, int index) {
   // Sin internet solo se abren los vídeos descargados.
@@ -332,38 +277,41 @@ class AsmrVideoCard extends StatelessWidget {
       excludeSemantics: true,
       child: SizedBox(
         width: width,
-        child: InkWell(
-          onTap: onTap,
-          onLongPress: onLongPress,
-          borderRadius: BorderRadius.circular(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              AsmrThumbnail(video: video, width: width),
-              const SizedBox(height: 6),
-              Text(
-                video.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  height: 1.2,
-                ),
-              ),
-              // Vistas y cuándo se subió.
-              if (video.meta.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    video.meta,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
+        // Se encoge al pulsar, como las tarjetas de los demás estantes.
+        child: PressScale(
+          child: InkWell(
+            onTap: onTap,
+            onLongPress: onLongPress,
+            borderRadius: BorderRadius.circular(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AsmrThumbnail(video: video, width: width),
+                const SizedBox(height: 6),
+                Text(
+                  video.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    height: 1.2,
                   ),
                 ),
-            ],
+                // Vistas y cuándo se subió.
+                if (video.meta.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      video.meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
