@@ -127,7 +127,7 @@ class _CatalogNavigatorState extends ConsumerState<CatalogNavigator> {
             (_) => _tab.value = shell.currentIndex,
           );
         }
-        return _CatalogShell(shell: shell);
+        return _CatalogShell(shell: shell, onTab: _selectTab);
       },
       branches: [
         StatefulShellBranch(
@@ -339,15 +339,77 @@ Widget _mini(Widget child) => child;
 /// Las pestañas. Con «solo descargadas» (o sin internet al arrancar) se
 /// sustituyen por la lista de descargas, porque necesitan red.
 class _CatalogShell extends StatelessWidget {
-  const _CatalogShell({required this.shell});
+  const _CatalogShell({required this.shell, required this.onTab});
 
   final StatefulNavigationShell shell;
+  final void Function(int index) onTab;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: OfflineMode.instance,
-    builder: (context, _) =>
-        OfflineMode.instance.active ? const OfflineHome() : shell,
+    builder: (context, _) => OfflineMode.instance.active
+        ? const OfflineHome()
+        : TabSwipe(
+            index: shell.currentIndex,
+            count: _CatalogNavigatorState._tabPaths.length,
+            onTab: onTab,
+            child: shell,
+          ),
+  );
+}
+
+/// Deslizar de lado sobre una pestaña lleva a la de al lado: hacia la
+/// izquierda, la siguiente; hacia la derecha, la anterior (en los extremos no
+/// pasa nada). Sobre un carrusel u otra cosa que se desliza de lado manda ella:
+/// Flutter da el gesto al que está más adentro, así que solo cuenta un
+/// deslizamiento por una zona sin bloque horizontal. Tiene que ser claro: un
+/// buen tramo o un gesto rápido, no un roce.
+class TabSwipe extends StatefulWidget {
+  const TabSwipe({
+    super.key,
+    required this.index,
+    required this.count,
+    required this.onTab,
+    required this.child,
+  });
+
+  final int index;
+  final int count;
+  final void Function(int index) onTab;
+  final Widget child;
+
+  /// Cuánto hay que arrastrar (fracción del ancho) o a qué velocidad (px/s).
+  static const distance = .22;
+  static const speed = 700.0;
+
+  @override
+  State<TabSwipe> createState() => _TabSwipeState();
+}
+
+class _TabSwipeState extends State<TabSwipe> {
+  double _dx = 0;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    behavior: HitTestBehavior.translucent,
+    onHorizontalDragStart: (_) => _dx = 0,
+    onHorizontalDragUpdate: (details) => _dx += details.delta.dx,
+    onHorizontalDragEnd: (details) {
+      final width = context.size?.width ?? 1;
+      final velocity = details.primaryVelocity ?? 0;
+      final far = _dx.abs() >= width * TabSwipe.distance;
+      final fast = velocity.abs() >= TabSwipe.speed;
+      // La dirección la marca el gesto entero; un tirón final en contra de lo
+      // arrastrado no cuenta.
+      final direction = far ? _dx.sign : (fast ? velocity.sign : 0.0);
+      if (direction == 0 || (fast && !far && _dx.sign != velocity.sign)) {
+        return;
+      }
+      final target = widget.index - direction.toInt();
+      if (target < 0 || target >= widget.count) return;
+      widget.onTab(target);
+    },
+    child: widget.child,
   );
 }
 

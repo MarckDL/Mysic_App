@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mysic/app/mysic_app.dart';
+import 'package:mysic/app/router/catalog_navigator.dart' show TabSwipe;
 import 'package:mysic/features/authentication/application/auth_providers.dart';
 import 'package:mysic/features/authentication/data/profile_cache.dart';
 import 'package:mysic/features/authentication/domain/auth_repository.dart';
@@ -122,6 +123,14 @@ void main() {
       2,
     );
     expect(tester.element(find.byType(NavigationBar)), same(bar));
+
+    // Deslizar hacia la derecha sobre la pestaña: la anterior, Buscar.
+    await tester.drag(find.byType(TabSwipe), const Offset(300, 0));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      1,
+    );
   });
 
   testWidgets('sin perfil guardado se espera a la verificación', (
