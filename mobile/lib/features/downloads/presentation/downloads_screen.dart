@@ -15,7 +15,6 @@ import '../../connected_library/presentation/track_sheet.dart'
     show showItemMenu;
 import '../../connected_library/presentation/library_screen.dart'
     show LibraryCoverTile;
-import '../../playback/presentation/player_widgets.dart';
 import '../../search/presentation/catalog_widgets.dart';
 import '../application/download_sort_provider.dart';
 import '../data/download_store.dart';
@@ -40,7 +39,7 @@ class OfflineHome extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final controller = ref.watch(trackPlaybackControllerProvider);
+    // El mini reproductor lo pone el marco fijo de la app, debajo.
     return Scaffold(
       appBar: AppBar(
         title: const Text('Descargas'),
@@ -56,16 +55,6 @@ class OfflineHome extends ConsumerWidget {
         children: [
           _OfflineBanner(),
           Expanded(child: DownloadsList()),
-        ],
-      ),
-      bottomNavigationBar: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          MiniPlayer(
-            controller: controller,
-            open: () => context.push('/player'),
-          ),
-          const SizedBox(height: 4),
         ],
       ),
     );

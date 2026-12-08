@@ -147,8 +147,15 @@ class UpdateController extends Notifier<UpdateState> {
     return pickUpdate(candidates, _backend.fetchBytes);
   }
 
-  /// Comprobación silenciosa: al abrir la app y como mucho cada 6 horas. Si
-  /// falla o no hay red no cambia nada a la vista; solo deja una línea de log.
+  /// Si ya se consultó con éxito en este arranque de la app.
+  bool _launchChecked = false;
+
+  /// Comprobación silenciosa. La primera de cada arranque de la app se hace
+  /// siempre: antes también esperaba 6 horas desde la última consulta, y una
+  /// versión publicada entre medias no se veía al abrir la app. Si esa falla
+  /// (sin red) se repite al volver a la app. Las siguientes, al volver desde
+  /// segundo plano, como mucho cada 6 horas. Un fallo no cambia nada a la
+  /// vista; solo deja una línea de log.
   Future<void> checkQuiet() async {
     if (_quietRunning || state.busy || state.phase == UpdatePhase.checking) {
       return;
@@ -156,11 +163,14 @@ class UpdateController extends Notifier<UpdateState> {
     _quietRunning = true;
     try {
       final now = ref.read(updateClockProvider)().millisecondsSinceEpoch;
-      final last = await _backend.lastCheckMs();
-      if (!shouldCheckForUpdate(lastCheckMs: last, nowMs: now)) return;
+      if (_launchChecked) {
+        final last = await _backend.lastCheckMs();
+        if (!shouldCheckForUpdate(lastCheckMs: last, nowMs: now)) return;
+      }
       final installed = await _loadInstalled();
       if (installed == null) return;
       final found = await _find(installed);
+      _launchChecked = true;
       await _backend.saveLastCheck(now);
       if (!ref.mounted || found == null) return;
       if (state.busy || state.phase == UpdatePhase.checking) return;

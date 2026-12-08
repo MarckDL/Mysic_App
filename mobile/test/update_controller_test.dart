@@ -151,6 +151,40 @@ void main() {
     expect(state().update!.versionCode, 4160);
   });
 
+  test(
+    'al iniciar la app se comprueba aunque no hayan pasado 6 horas',
+    () async {
+      // La app consultó hace 10 minutos (otro arranque) y se cerró; después se
+      // publicó la 4160.
+      backend.lastCheck = now
+          .subtract(const Duration(minutes: 10))
+          .millisecondsSinceEpoch;
+      backend.releases = [_release(4160)];
+      await controller().checkQuiet();
+      expect(backend.fetches, 1);
+      expect(state().update!.versionCode, 4160);
+      expect(state().showsBanner, isTrue);
+    },
+  );
+
+  test('si la del arranque falla, se repite al volver a la app', () async {
+    backend.lastCheck = now
+        .subtract(const Duration(minutes: 10))
+        .millisecondsSinceEpoch;
+    backend.fetchError = StateError('sin red');
+    await controller().checkQuiet();
+    expect(backend.fetches, 1);
+    backend
+      ..fetchError = null
+      ..releases = [_release(4160)];
+    await controller().checkQuiet();
+    expect(backend.fetches, 2);
+    expect(state().update!.versionCode, 4160);
+    // Ya consultó con éxito en este arranque: la siguiente espera 6 horas.
+    await controller().checkQuiet();
+    expect(backend.fetches, 2);
+  });
+
   test('buscar desde Ajustes: al día, disponible y error', () async {
     await controller().checkNow();
     expect(state().phase, UpdatePhase.upToDate);

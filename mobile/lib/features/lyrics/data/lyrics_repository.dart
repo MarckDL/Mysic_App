@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../downloads/data/download_store.dart';
 import '../../search/domain/catalog_track.dart';
 import '../domain/lyrics_provider.dart';
 import 'lyrics_sources.dart';
@@ -110,13 +111,37 @@ final lyricsRepositoryProvider = Provider<LyricsRepository>(
   (ref) => LyricsRepository([BoiduSource(), LrclibSource()]),
 );
 
+/// De dónde lee la letra guardada de las canciones descargadas. Las pruebas lo
+/// cambian.
+final lyricsDownloadsProvider = Provider<DownloadStore>(
+  (ref) => DownloadStore.instance,
+);
+
+/// La letra de [track]. Si la canción está descargada, primero la guardada con
+/// ella (sin conexión también); si no la tiene, se busca y se guarda para la
+/// próxima vez (canciones bajadas antes de que se guardaran las letras).
 final trackLyricsProvider = FutureProvider.autoDispose
-    .family<SongLyrics?, CatalogTrack>((ref, track) {
+    .family<SongLyrics?, CatalogTrack>((ref, track) async {
       final cancel = CancelToken();
       ref.onDispose(cancel.cancel);
-      return ref
+      final downloads = ref.watch(lyricsDownloadsProvider);
+      final id = track.id.startsWith('youtube:') ? track.id.substring(8) : null;
+      var downloaded = false;
+      if (id != null && DownloadStore.idPattern.hasMatch(id)) {
+        await downloads.load();
+        downloaded = downloads.isDownloaded(id);
+        if (downloaded) {
+          final saved = await downloads.lyricsOf(id);
+          if (saved != null) return saved;
+        }
+      }
+      final lyrics = await ref
           .watch(lyricsRepositoryProvider)
           .fetch(track, cancelToken: cancel);
+      if (lyrics != null && downloaded) {
+        unawaited(downloads.keepLyrics(id!, lyrics));
+      }
+      return lyrics;
     }, retry: (count, error) => null);
 
 /// Desfase de las letras en milisegundos (Limusic: paso de 100 ms). Se guarda

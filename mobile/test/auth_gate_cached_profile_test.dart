@@ -8,6 +8,7 @@ import 'package:mysic/features/authentication/application/auth_providers.dart';
 import 'package:mysic/features/authentication/data/profile_cache.dart';
 import 'package:mysic/features/authentication/domain/auth_repository.dart';
 import 'package:mysic/features/authentication/domain/mysic_profile.dart';
+import 'package:mysic/features/authentication/presentation/account_screen.dart';
 
 import 'support/fake_auth_repository.dart';
 import 'support/fake_music.dart';
@@ -95,6 +96,32 @@ void main() {
     await tester.tap(find.byTooltip('Abrir cuenta'));
     await tester.pumpAndSettle();
     expect(find.text('Ana María'), findsOneWidget);
+  });
+
+  testWidgets('la barra de abajo es fija: sigue igual al abrir una página', (
+    tester,
+  ) async {
+    await mount(tester, _MemoryCache(_ana), () async => _ana);
+    await tester.pumpAndSettle();
+    final bar = tester.element(find.byType(NavigationBar));
+
+    // Una página encima de las pestañas: la barra sigue, y es la misma (no
+    // una copia nueva que entra deslizándose con la página).
+    await tester.tap(find.byTooltip('Abrir cuenta'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AccountScreen), findsOneWidget);
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(tester.element(find.byType(NavigationBar)), same(bar));
+
+    // Tocar una pestaña cierra lo abierto encima y va a ella.
+    await tester.tap(find.text('Biblioteca'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AccountScreen), findsNothing);
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      2,
+    );
+    expect(tester.element(find.byType(NavigationBar)), same(bar));
   });
 
   testWidgets('sin perfil guardado se espera a la verificación', (

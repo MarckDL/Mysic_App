@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -13,7 +14,6 @@ import '../../features/asmr/presentation/asmr_screen.dart';
 import '../../features/downloads/data/download_store.dart';
 import '../../features/downloads/presentation/downloaded_collection_screen.dart';
 import '../../features/downloads/presentation/downloads_screen.dart';
-import '../../features/playback/application/track_playback_controller.dart';
 import '../../features/authentication/domain/mysic_profile.dart';
 import '../../features/authentication/presentation/account_screen.dart';
 import '../../features/connected_library/application/music_mode_controller.dart';
@@ -57,144 +57,46 @@ class _CatalogNavigatorState extends ConsumerState<CatalogNavigator> {
     _profile.value = widget.profile;
   }
 
+  /// El navegador de las páginas que van bajo la barra fija de abajo.
+  final _frameKey = GlobalKey<NavigatorState>();
+
+  /// La pestaña de las de abajo que está elegida (sigue marcada aunque haya
+  /// una página abierta encima).
+  final _tab = ValueNotifier<int>(0);
+
+  static const _tabPaths = ['/', '/search', '/library'];
+
+  /// Tocar una pestaña: si hay páginas abiertas encima, se cierran y se va a
+  /// esa pestaña. Tocar Buscar estando ya en Buscar empieza una búsqueda nueva,
+  /// como en Limusic.
+  void _selectTab(int index) {
+    final pageOnTop = _frameKey.currentState?.canPop() ?? false;
+    if (!pageOnTop && index == 1 && _tab.value == 1) {
+      searchTabReselected.value++;
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    _tab.value = index;
+    _router.go(_tabPaths[index]);
+  }
+
   late final GoRouter _router = GoRouter(
     navigatorKey: _rootKey,
     initialLocation: '/',
     routes: [
-      StatefulShellRoute.indexedStack(
-        builder: (context, state, shell) => _CatalogShell(shell: shell),
-        branches: [
-          StatefulShellBranch(
-            routes: [
-              GoRoute(
-                path: '/',
-                builder: (context, state) =>
-                    const MusicModeSurface(surface: MusicSurface.home),
-              ),
-            ],
-          ),
-          StatefulShellBranch(
-            routes: [
-              GoRoute(
-                path: '/search',
-                builder: (context, state) =>
-                    const MusicModeSurface(surface: MusicSurface.search),
-              ),
-            ],
-          ),
-          StatefulShellBranch(
-            routes: [
-              GoRoute(
-                path: '/library',
-                builder: (context, state) =>
-                    const MusicModeSurface(surface: MusicSurface.songs),
-              ),
-            ],
-          ),
-        ],
-      ),
-      GoRoute(
-        path: '/history',
-        builder: (context, state) =>
-            _mini(const MusicModeSurface(surface: MusicSurface.history)),
-      ),
-      GoRoute(
-        path: '/music/playlist/:id',
-        builder: (context, state) => _mini(
-          MusicModeSurface(
-            surface: MusicSurface.playlist,
-            playlistId: state.pathParameters['id'],
-            seed: state.extra is PageSeed ? state.extra as PageSeed : null,
-          ),
-        ),
-      ),
-      GoRoute(
-        path: '/music/album/:id',
-        builder: (context, state) => _mini(
-          MusicModeSurface(
-            surface: MusicSurface.album,
-            playlistId: state.pathParameters['id'],
-          ),
-        ),
-      ),
-      GoRoute(
-        path: '/music/liked',
-        builder: (context, state) =>
-            _mini(const MusicModeSurface(surface: MusicSurface.liked)),
-      ),
-      GoRoute(
-        path: '/music/repeat',
-        builder: (context, state) =>
-            _mini(const MusicModeSurface(surface: MusicSurface.onRepeat)),
-      ),
-      GoRoute(
-        path: '/music/mood',
-        builder: (context, state) => _mini(
-          state.extra is MoodSeed
-              ? MoodScreen(seed: state.extra as MoodSeed)
-              : const MusicModeSurface(surface: MusicSurface.search),
-        ),
-      ),
-      GoRoute(
-        path: '/music/artists',
-        builder: (context, state) =>
-            _mini(const MusicModeSurface(surface: MusicSurface.artists)),
-      ),
-      GoRoute(
-        path: '/music/artist/:id',
-        builder: (context, state) => _mini(
-          MusicModeSurface(
-            surface: MusicSurface.artist,
-            playlistId: state.pathParameters['id'],
-          ),
-        ),
-      ),
-      GoRoute(
-        path: '/artist/:id',
-        builder: (context, state) => _mini(
-          ArtistScreen(
-            id: state.pathParameters['id']!,
-            seed: state.extra is PageSeed ? state.extra as PageSeed : null,
-          ),
-        ),
-      ),
-      GoRoute(
-        path: '/artist/:id/more/:kind',
-        builder: (context, state) {
-          // «Ver todo» de un bloque de la página de artista.
-          final kind = ArtistMoreKind.values
-              .where((k) => k.name == state.pathParameters['kind'])
-              .firstOrNull;
-          return _mini(
-            kind == null
-                ? const MusicModeSurface(surface: MusicSurface.search)
-                : ArtistMoreScreen(
-                    id: state.pathParameters['id']!,
-                    kind: kind,
-                    name: state.extra is PageSeed
-                        ? (state.extra as PageSeed).title
-                        : null,
-                  ),
-          );
-        },
-      ),
-      GoRoute(
-        path: '/album/:id',
-        builder: (context, state) => _mini(
-          AlbumScreen(
-            id: state.pathParameters['id']!,
-            seed: state.extra is PageSeed ? state.extra as PageSeed : null,
-          ),
-        ),
+      // Todas las páginas, salvo las de pantalla completa, van dentro de este
+      // marco: la barra de abajo (vídeo minimizado, mini reproductor y
+      // pestañas) vive en él una sola vez y no se mueve al navegar; las
+      // páginas entran y salen por debajo, como en Limusic.
+      ShellRoute(
+        navigatorKey: _frameKey,
+        builder: (context, state, child) =>
+            _PlayerFrame(tab: _tab, onTab: _selectTab, child: child),
+        routes: _framedRoutes,
       ),
       GoRoute(
         path: '/player',
         builder: (context, state) => const PlayerScreen(),
-      ),
-      // Sección ASMR: la página del canal y el reproductor de vídeo.
-      GoRoute(
-        path: '/asmr',
-        builder: (context, state) => _mini(const AsmrScreen()),
       ),
       GoRoute(
         path: '/asmr/watch',
@@ -203,26 +105,6 @@ class _CatalogNavigatorState extends ConsumerState<CatalogNavigator> {
         builder: (context, state) => AsmrPlayback.instance.active
             ? const AsmrPlayerScreen()
             : const AsmrScreen(),
-      ),
-      GoRoute(
-        path: '/settings',
-        builder: (context, state) => const SettingsScreen(),
-      ),
-      GoRoute(
-        path: '/downloads',
-        builder: (context, state) => _mini(const DownloadsScreen()),
-      ),
-      GoRoute(
-        path: '/downloads/collection/:id',
-        builder: (context, state) =>
-            _mini(DownloadedCollectionScreen(id: state.pathParameters['id']!)),
-      ),
-      GoRoute(
-        path: '/account',
-        builder: (context, state) => ValueListenableBuilder(
-          valueListenable: _profile,
-          builder: (context, profile, _) => AccountScreen(profile: profile),
-        ),
       ),
     ],
     errorBuilder: (context, state) => Scaffold(
@@ -236,10 +118,174 @@ class _CatalogNavigatorState extends ConsumerState<CatalogNavigator> {
     ),
   );
 
+  late final List<RouteBase> _framedRoutes = [
+    StatefulShellRoute.indexedStack(
+      builder: (context, state, shell) {
+        // La pestaña elegida, para la barra fija (fuera de este árbol).
+        if (_tab.value != shell.currentIndex) {
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => _tab.value = shell.currentIndex,
+          );
+        }
+        return _CatalogShell(shell: shell);
+      },
+      branches: [
+        StatefulShellBranch(
+          routes: [
+            GoRoute(
+              path: '/',
+              builder: (context, state) =>
+                  const MusicModeSurface(surface: MusicSurface.home),
+            ),
+          ],
+        ),
+        StatefulShellBranch(
+          routes: [
+            GoRoute(
+              path: '/search',
+              builder: (context, state) =>
+                  const MusicModeSurface(surface: MusicSurface.search),
+            ),
+          ],
+        ),
+        StatefulShellBranch(
+          routes: [
+            GoRoute(
+              path: '/library',
+              builder: (context, state) =>
+                  const MusicModeSurface(surface: MusicSurface.songs),
+            ),
+          ],
+        ),
+      ],
+    ),
+    GoRoute(
+      path: '/history',
+      builder: (context, state) =>
+          _mini(const MusicModeSurface(surface: MusicSurface.history)),
+    ),
+    GoRoute(
+      path: '/music/playlist/:id',
+      builder: (context, state) => _mini(
+        MusicModeSurface(
+          surface: MusicSurface.playlist,
+          playlistId: state.pathParameters['id'],
+          seed: state.extra is PageSeed ? state.extra as PageSeed : null,
+        ),
+      ),
+    ),
+    GoRoute(
+      path: '/music/album/:id',
+      builder: (context, state) => _mini(
+        MusicModeSurface(
+          surface: MusicSurface.album,
+          playlistId: state.pathParameters['id'],
+        ),
+      ),
+    ),
+    GoRoute(
+      path: '/music/liked',
+      builder: (context, state) =>
+          _mini(const MusicModeSurface(surface: MusicSurface.liked)),
+    ),
+    GoRoute(
+      path: '/music/repeat',
+      builder: (context, state) =>
+          _mini(const MusicModeSurface(surface: MusicSurface.onRepeat)),
+    ),
+    GoRoute(
+      path: '/music/mood',
+      builder: (context, state) => _mini(
+        state.extra is MoodSeed
+            ? MoodScreen(seed: state.extra as MoodSeed)
+            : const MusicModeSurface(surface: MusicSurface.search),
+      ),
+    ),
+    GoRoute(
+      path: '/music/artists',
+      builder: (context, state) =>
+          _mini(const MusicModeSurface(surface: MusicSurface.artists)),
+    ),
+    GoRoute(
+      path: '/music/artist/:id',
+      builder: (context, state) => _mini(
+        MusicModeSurface(
+          surface: MusicSurface.artist,
+          playlistId: state.pathParameters['id'],
+        ),
+      ),
+    ),
+    GoRoute(
+      path: '/artist/:id',
+      builder: (context, state) => _mini(
+        ArtistScreen(
+          id: state.pathParameters['id']!,
+          seed: state.extra is PageSeed ? state.extra as PageSeed : null,
+        ),
+      ),
+    ),
+    GoRoute(
+      path: '/artist/:id/more/:kind',
+      builder: (context, state) {
+        // «Ver todo» de un bloque de la página de artista.
+        final kind = ArtistMoreKind.values
+            .where((k) => k.name == state.pathParameters['kind'])
+            .firstOrNull;
+        return _mini(
+          kind == null
+              ? const MusicModeSurface(surface: MusicSurface.search)
+              : ArtistMoreScreen(
+                  id: state.pathParameters['id']!,
+                  kind: kind,
+                  name: state.extra is PageSeed
+                      ? (state.extra as PageSeed).title
+                      : null,
+                ),
+        );
+      },
+    ),
+    GoRoute(
+      path: '/album/:id',
+      builder: (context, state) => _mini(
+        AlbumScreen(
+          id: state.pathParameters['id']!,
+          seed: state.extra is PageSeed ? state.extra as PageSeed : null,
+        ),
+      ),
+    ),
+    // Sección ASMR: la página del canal (el reproductor de vídeo va a
+    // pantalla completa, fuera del marco).
+    GoRoute(
+      path: '/asmr',
+      builder: (context, state) => _mini(const AsmrScreen()),
+    ),
+    GoRoute(
+      path: '/settings',
+      builder: (context, state) => const SettingsScreen(),
+    ),
+    GoRoute(
+      path: '/downloads',
+      builder: (context, state) => _mini(const DownloadsScreen()),
+    ),
+    GoRoute(
+      path: '/downloads/collection/:id',
+      builder: (context, state) =>
+          _mini(DownloadedCollectionScreen(id: state.pathParameters['id']!)),
+    ),
+    GoRoute(
+      path: '/account',
+      builder: (context, state) => ValueListenableBuilder(
+        valueListenable: _profile,
+        builder: (context, profile, _) => AccountScreen(profile: profile),
+      ),
+    ),
+  ];
+
   @override
   void dispose() {
     _router.dispose();
     _profile.dispose();
+    _tab.dispose();
     super.dispose();
   }
 
@@ -285,112 +331,66 @@ class _CatalogNavigatorState extends ConsumerState<CatalogNavigator> {
   );
 }
 
-/// El mini reproductor también en las páginas que se abren por encima de las
-/// pestañas (álbum, playlist, artista, género, Recientes, Descargas…).
-Widget _mini(Widget child) => WithMiniPlayer(child: child);
+/// Las páginas que se abren por encima de las pestañas (álbum, playlist,
+/// artista, género, Recientes, Descargas…) ya no llevan su propio mini
+/// reproductor: está en el marco fijo de abajo, común a todas.
+Widget _mini(Widget child) => child;
 
-/// Una página con el mini reproductor debajo, como las pestañas: así la
-/// canción que suena se sigue viendo y controlando al navegar.
-class WithMiniPlayer extends ConsumerStatefulWidget {
-  const WithMiniPlayer({super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  ConsumerState<WithMiniPlayer> createState() => _WithMiniPlayerState();
-}
-
-class _WithMiniPlayerState extends ConsumerState<WithMiniPlayer> {
-  // La página conserva su estado (el desplazamiento, lo cargado) al aparecer o
-  // desaparecer las barras de abajo, que cambian su lugar en el árbol.
-  final _slot = GlobalKey();
-
-  @override
-  Widget build(BuildContext context) {
-    final controller = ref.watch(trackPlaybackControllerProvider);
-    LikedTracks? likes;
-    try {
-      likes = ref.watch(likedTracksProvider);
-    } on Object {
-      likes = null;
-    }
-    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final page = KeyedSubtree(key: _slot, child: widget.child);
-    return ListenableBuilder(
-      listenable: Listenable.merge([controller, AsmrPlayback.instance]),
-      builder: (context, _) {
-        final music = controller.current != null || controller.queue.isNotEmpty;
-        // Sin música ni vídeo la página va tal cual, sin hueco abajo.
-        if (keyboardOpen || (!music && !AsmrPlayback.instance.active)) {
-          return page;
-        }
-        return Scaffold(
-          body: page,
-          bottomNavigationBar: SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // El vídeo minimizado, sobre el mini reproductor de música.
-                  const AsmrMiniBar(),
-                  if (music)
-                    MiniPlayer(
-                      controller: controller,
-                      likes: likes,
-                      open: () => context.push('/player'),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _CatalogShell extends ConsumerWidget {
+/// Las pestañas. Con «solo descargadas» (o sin internet al arrancar) se
+/// sustituyen por la lista de descargas, porque necesitan red.
+class _CatalogShell extends StatelessWidget {
   const _CatalogShell({required this.shell});
 
   final StatefulNavigationShell shell;
 
   @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: OfflineMode.instance,
+    builder: (context, _) =>
+        OfflineMode.instance.active ? const OfflineHome() : shell,
+  );
+}
+
+/// El marco de la app, como el de Limusic: las páginas arriba y, debajo, una
+/// sola barra fija con el vídeo de ASMR minimizado, el mini reproductor y las
+/// pestañas. Al navegar solo cambian las páginas; la barra no se rehace ni se
+/// desliza con ellas, y sigue a la vista en todas (álbum, artista, Ajustes…).
+/// Se esconde con el teclado abierto, como antes.
+class _PlayerFrame extends ConsumerWidget {
+  const _PlayerFrame({
+    required this.tab,
+    required this.onTab,
+    required this.child,
+  });
+
+  final ValueListenable<int> tab;
+  final void Function(int index) onTab;
+  final Widget child;
+
+  @override
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.watch(trackPlaybackControllerProvider);
-    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     LikedTracks? likes;
     try {
       likes = ref.watch(likedTracksProvider);
     } on Object {
       likes = null;
     }
-    // Con «solo descargadas» (o sin internet al arrancar) las pestañas, que
-    // necesitan red, se sustituyen por la lista de descargas.
-    return ListenableBuilder(
-      listenable: OfflineMode.instance,
-      builder: (context, _) => OfflineMode.instance.active
-          ? const OfflineHome()
-          : _tabs(context, controller, keyboardOpen, likes),
-    );
-  }
-
-  Widget _tabs(
-    BuildContext context,
-    TrackPlaybackController controller,
-    bool keyboardOpen,
-    LikedTracks? likes,
-  ) {
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Scaffold(
-      body: shell,
-      bottomNavigationBar: keyboardOpen
-          ? null
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // Aviso de versión nueva (vacío mientras no haya ninguna).
-                const UpdateBanner(),
+      body: child,
+      bottomNavigationBar: ListenableBuilder(
+        listenable: OfflineMode.instance,
+        builder: (context, _) {
+          // Sin conexión no hay pestañas: solo la lista de descargas.
+          final tabs = !OfflineMode.instance.active;
+          final bars = Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Aviso de versión nueva: abre su modal; aquí no ocupa sitio.
+              // Siempre montado, también con el teclado abierto.
+              const UpdateBanner(),
+              if (!keyboardOpen) ...[
                 // El vídeo de ASMR minimizado, sobre el mini reproductor.
                 const AsmrMiniBar(),
                 MiniPlayer(
@@ -398,39 +398,51 @@ class _CatalogShell extends ConsumerWidget {
                   likes: likes,
                   open: () => context.push('/player'),
                 ),
-                const Divider(height: 1),
-                NavigationBar(
-                  selectedIndex: shell.currentIndex,
-                  labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-                  onDestinationSelected: (index) {
-                    // Tocar Buscar estando en Buscar empieza una búsqueda
-                    // nueva, como en Limusic.
-                    if (index == 1 && shell.currentIndex == 1) {
-                      searchTabReselected.value++;
-                      return;
-                    }
-                    FocusManager.instance.primaryFocus?.unfocus();
-                    shell.goBranch(index);
-                  },
-                  destinations: const [
-                    NavigationDestination(
-                      icon: Icon(Icons.home_outlined),
-                      selectedIcon: Icon(Icons.home),
-                      label: 'Inicio',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.search),
-                      label: 'Buscar',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.library_music_outlined),
-                      selectedIcon: Icon(Icons.library_music),
-                      label: 'Biblioteca',
-                    ),
-                  ],
-                ),
+                if (tabs) ...[
+                  const Divider(height: 1),
+                  ValueListenableBuilder<int>(
+                    valueListenable: tab,
+                    builder: (context, index, _) =>
+                        _TabBar(index: index, onTab: onTab),
+                  ),
+                ],
               ],
-            ),
+            ],
+          );
+          // La barra de pestañas ya respeta la zona de gestos del sistema;
+          // sin ella, el mini reproductor no debe quedar debajo.
+          return tabs || keyboardOpen
+              ? bars
+              : SafeArea(top: false, child: bars);
+        },
+      ),
     );
   }
+}
+
+class _TabBar extends StatelessWidget {
+  const _TabBar({required this.index, required this.onTab});
+
+  final int index;
+  final void Function(int index) onTab;
+
+  @override
+  Widget build(BuildContext context) => NavigationBar(
+    selectedIndex: index,
+    labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+    onDestinationSelected: onTab,
+    destinations: const [
+      NavigationDestination(
+        icon: Icon(Icons.home_outlined),
+        selectedIcon: Icon(Icons.home),
+        label: 'Inicio',
+      ),
+      NavigationDestination(icon: Icon(Icons.search), label: 'Buscar'),
+      NavigationDestination(
+        icon: Icon(Icons.library_music_outlined),
+        selectedIcon: Icon(Icons.library_music),
+        label: 'Biblioteca',
+      ),
+    ],
+  );
 }

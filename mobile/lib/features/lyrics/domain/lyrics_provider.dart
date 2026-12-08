@@ -56,6 +56,75 @@ class SongLyrics {
   bool get isSynced => lines.isNotEmpty;
   bool get hasWordSync => lines.any((line) => line.hasWords);
 
+  /// Para guardarla junto a una canción descargada: texto, líneas y palabras
+  /// con sus instantes en milisegundos.
+  Map<String, Object?> toJson() => {
+    'v': 1,
+    'plain': plain,
+    'source': source,
+    'lines': [
+      for (final line in lines)
+        {
+          't': line.start.inMilliseconds,
+          'text': line.text,
+          if (line.words.isNotEmpty)
+            'words': [
+              for (final word in line.words)
+                [word.start.inMilliseconds, word.text],
+            ],
+        },
+    ],
+  };
+
+  /// La letra guardada por [toJson], o null si no se entiende o está vacía.
+  static SongLyrics? fromJson(Object? data) {
+    if (data is! Map) return null;
+    final rawLines = data['lines'];
+    final lines = <LyricLine>[];
+    if (rawLines is List) {
+      for (final raw in rawLines) {
+        if (raw is! Map) continue;
+        final start = raw['t'];
+        final text = raw['text'];
+        if (start is! int || start < 0 || text is! String) continue;
+        final words = <LyricWord>[];
+        final rawWords = raw['words'];
+        if (rawWords is List) {
+          for (final word in rawWords) {
+            if (word is List &&
+                word.length == 2 &&
+                word[0] is int &&
+                (word[0] as int) >= 0 &&
+                word[1] is String) {
+              words.add(
+                LyricWord(
+                  Duration(milliseconds: word[0] as int),
+                  word[1] as String,
+                ),
+              );
+            }
+          }
+        }
+        lines.add(
+          LyricLine(
+            Duration(milliseconds: start),
+            text,
+            words: List.unmodifiable(words),
+          ),
+        );
+      }
+    }
+    final plain = data['plain'];
+    final source = data['source'];
+    final text = plain is String && plain.trim().isNotEmpty ? plain : null;
+    if (lines.isEmpty && text == null) return null;
+    return SongLyrics(
+      plain: text,
+      lines: List.unmodifiable(lines),
+      source: source is String && source.isNotEmpty ? source : null,
+    );
+  }
+
   static final _timestamp = RegExp(
     r'\[(\d{1,4}):([0-5]\d)(?:[.:](\d{1,3}))?\]',
   );

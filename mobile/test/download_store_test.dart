@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mysic/core/network/offline_mode.dart';
 import 'package:mysic/features/downloads/data/download_store.dart';
+import 'package:mysic/features/lyrics/domain/lyrics_provider.dart';
 import 'package:mysic/features/playback/data/audio_disk_cache.dart';
 import 'package:mysic/features/playback/domain/playback_source_resolver.dart';
 import 'package:mysic/features/search/domain/catalog_track.dart';
@@ -199,6 +200,83 @@ void main() {
         expect(File('${dir.path}/zzzzzzzzzzz.part').existsSync(), isFalse);
       },
     );
+
+    test(
+      'la letra sincronizada se guarda con la canción y se va con ella',
+      () async {
+        final asked = <String>[];
+        final store = DownloadStore.forTest(
+          dir,
+          fetcher: writes([1, 2]),
+          lyrics: (track) async {
+            asked.add(track.title);
+            return SongLyrics.fromLrc(
+              plain: 'Hola mundo\nAdiós',
+              synced:
+                  '[00:01.50]<00:01.50>Hola <00:02.00>mundo\n'
+                  '[00:04.25]Adiós',
+            )!.withSource('LRCLIB');
+          },
+        );
+        await store.load();
+        store.enqueue(_track, _noSource);
+        final saved = File('${dir.path}/abcdefghijk.lyrics.json');
+        for (var i = 0; i < 400 && !saved.existsSync(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(asked, ['Una canción']);
+
+        // Otra instancia (sin red) la lee con sus tiempos.
+        final reopened = DownloadStore.forTest(dir);
+        final lyrics = await reopened.lyricsOf('abcdefghijk');
+        expect(lyrics, isNotNull);
+        expect(lyrics!.isSynced, isTrue);
+        expect(lyrics.hasWordSync, isTrue);
+        expect(lyrics.source, 'LRCLIB');
+        expect(lyrics.plain, 'Hola mundo\nAdiós');
+        expect(lyrics.lines.map((l) => l.text), ['Hola mundo', 'Adiós']);
+        expect(lyrics.lines.first.start, const Duration(milliseconds: 1500));
+        expect(lyrics.lines.last.start, const Duration(milliseconds: 4250));
+        expect(lyrics.lines.first.words.map((w) => w.start.inMilliseconds), [
+          1500,
+          2000,
+        ]);
+        expect(lyrics.lineAt(const Duration(seconds: 3)), 0);
+
+        // La portada y la letra no se confunden con las fichas al reabrir.
+        expect(reopened.tracks, hasLength(1));
+
+        await reopened.remove('abcdefghijk');
+        expect(saved.existsSync(), isFalse);
+        expect(await reopened.lyricsOf('abcdefghijk'), isNull);
+      },
+    );
+
+    test('sin letra o si falla su búsqueda, la descarga vale igual', () async {
+      final store = DownloadStore.forTest(
+        dir,
+        fetcher: writes([1]),
+        lyrics: (_) async => throw const SocketException('sin red'),
+      );
+      await store.load();
+      store.enqueue(_track, _noSource);
+      while (store.isBusy('abcdefghijk')) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(store.isDownloaded('abcdefghijk'), isTrue);
+      expect(store.failures, isEmpty);
+      expect(await store.lyricsOf('abcdefghijk'), isNull);
+
+      // Más tarde, con conexión, la pantalla de letras la guarda.
+      await store.keepLyrics(
+        'abcdefghijk',
+        SongLyrics.fromLrc(plain: 'Solo texto')!,
+      );
+      final lyrics = await DownloadStore.forTest(dir).lyricsOf('abcdefghijk');
+      expect(lyrics?.plain, 'Solo texto');
+      expect(lyrics?.isSynced, isFalse);
+    });
 
     test('la pista descargada se reproduce desde su archivo', () async {
       final store = DownloadStore.forTest(dir, fetcher: writes([1]));

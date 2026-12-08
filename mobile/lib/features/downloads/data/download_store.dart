@@ -7,6 +7,9 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/network/offline_mode.dart';
+import '../../lyrics/data/lyrics_repository.dart' show LyricsRepository;
+import '../../lyrics/data/lyrics_sources.dart' show BoiduSource, LrclibSource;
+import '../../lyrics/domain/lyrics_provider.dart';
 import '../../playback/data/audio_disk_cache.dart';
 import '../../playback/domain/playback_source_resolver.dart';
 import '../../search/domain/catalog_track.dart';
@@ -104,20 +107,102 @@ typedef DownloadFetcher =
       void Function(double progress) onProgress,
     );
 
+/// Busca la letra de una canción (sincronizada si la hay) para guardarla con
+/// su descarga. Se puede sustituir en las pruebas.
+typedef DownloadLyricsFetcher =
+    Future<SongLyrics?> Function(CatalogTrack track);
+
+/// Las mismas fuentes que la pantalla de letras.
+LyricsRepository? _lyricsRepository;
+Future<SongLyrics?> _fetchLyrics(CatalogTrack track) =>
+    (_lyricsRepository ??= LyricsRepository([
+      BoiduSource(),
+      LrclibSource(),
+    ])).fetch(track);
+
 /// Canciones descargadas: archivos en la carpeta de datos de la app (no en la
 /// caché, que el sistema puede vaciar) y un índice con sus datos para listarlas
-/// sin red. Las descargas se hacen de una en una.
+/// sin red. Las descargas se hacen de una en una. Con cada canción se guarda
+/// también su letra (`<id>.lyrics.json`, con los tiempos por línea y palabra),
+/// para verla sin conexión.
 class DownloadStore extends ChangeNotifier {
-  DownloadStore._() : _fetcher = _httpFetch;
+  DownloadStore._() : _fetcher = _httpFetch, _lyrics = _fetchLyrics;
 
   @visibleForTesting
-  DownloadStore.forTest(Directory directory, {DownloadFetcher? fetcher})
-    : _fetcher = fetcher ?? _httpFetch,
-      _dir = Future.value(directory);
+  DownloadStore.forTest(
+    Directory directory, {
+    DownloadFetcher? fetcher,
+    DownloadLyricsFetcher? lyrics,
+  }) : _fetcher = fetcher ?? _httpFetch,
+       // Las pruebas no salen a la red salvo que pongan su propia fuente.
+       _lyrics = lyrics ?? ((_) async => null),
+       _dir = Future.value(directory);
 
   static final instance = DownloadStore._();
 
   static final idPattern = RegExp(r'^[A-Za-z0-9_-]{11}$');
+
+  final DownloadLyricsFetcher _lyrics;
+
+  /// Las letras se buscan en su propia fila, de una en una: no retrasan la
+  /// cola de audio y una playlist entera no lanza decenas de peticiones a la
+  /// vez contra las fuentes de letras.
+  Future<void> _lyricsChain = Future.value();
+
+  /// Cuánto se espera a las fuentes por cada canción.
+  static const _lyricsBudget = Duration(seconds: 20);
+
+  String _lyricsName(String sourceId) => '$sourceId.lyrics.json';
+
+  /// La letra guardada de [sourceId], si está descargada y la tiene.
+  Future<SongLyrics?> lyricsOf(String sourceId) async {
+    await load();
+    if (!_tracks.containsKey(sourceId)) return null;
+    final dir = await _directory();
+    if (dir == null) return null;
+    try {
+      final file = _file(dir, _lyricsName(sourceId));
+      if (!await file.exists()) return null;
+      return SongLyrics.fromJson(jsonDecode(await file.readAsString()));
+    } on Object {
+      // Dañada: se vuelve a buscar con conexión.
+      return null;
+    }
+  }
+
+  /// Guarda [lyrics] con la descarga de [sourceId] (si sigue descargada). Lo
+  /// usa también la pantalla de letras para las canciones bajadas antes de
+  /// que se guardaran las letras.
+  Future<void> keepLyrics(String sourceId, SongLyrics lyrics) async {
+    await load();
+    if (!_tracks.containsKey(sourceId)) return;
+    final dir = await _directory();
+    if (dir == null) return;
+    try {
+      await _serial(
+        () => _atomicWrite(
+          _file(dir, _lyricsName(sourceId)),
+          jsonEncode(lyrics.toJson()),
+        ),
+      );
+    } on Object {
+      debugPrint('downloads_lyrics_write_failed id=$sourceId');
+    }
+  }
+
+  /// Busca y guarda la letra de [track] en segundo plano. Sin letra o sin red
+  /// la descarga vale igual; se reintenta al abrir la letra con conexión.
+  void _queueLyrics(CatalogTrack track, String id) {
+    _lyricsChain = _lyricsChain.then((_) async {
+      if (!_tracks.containsKey(id) || OfflineMode.instance.active) return;
+      try {
+        final lyrics = await _lyrics(track).timeout(_lyricsBudget);
+        if (lyrics != null) await keepLyrics(id, lyrics);
+      } on Object catch (error) {
+        debugPrint('downloads_lyrics_failed id=$id ($error)');
+      }
+    });
+  }
 
   // Sin límite de duración ni de tamaño: se descarga lo que el usuario pide
   // (un mix de horas ocupa cientos de MB, pero el audio va directo al disco,
@@ -571,6 +656,8 @@ class DownloadStore extends ChangeNotifier {
       } on Object {
         debugPrint('downloads_index_write_failed id=$id');
       }
+      // La letra, con sus tiempos, para verla sin conexión.
+      _queueLyrics(track, id);
     } on Object catch (error) {
       if (dir != null) {
         try {
@@ -617,12 +704,18 @@ class DownloadStore extends ChangeNotifier {
     }
   }
 
-  /// Quita la descarga de [sourceId] (audio, portada y entrada del índice).
+  /// Quita la descarga de [sourceId] (audio, portada, letra y entrada del
+  /// índice).
   Future<void> remove(String sourceId) async {
     await load();
     final dir = await _directory();
     if (_tracks.remove(sourceId) == null || dir == null) return;
-    for (final name in [sourceId, '$sourceId.jpg', '$sourceId.json']) {
+    for (final name in [
+      sourceId,
+      '$sourceId.jpg',
+      '$sourceId.json',
+      _lyricsName(sourceId),
+    ]) {
       try {
         final file = _file(dir, name);
         if (await file.exists()) await file.delete();
